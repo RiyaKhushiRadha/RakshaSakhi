@@ -1,0 +1,936 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RakshaSakhi Dev — Train &amp; Export Voice Model</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1117;
+      --card: #181c26;
+      --border: #2a3142;
+      --text: #eef1f7;
+      --muted: #98a2b3;
+      --accent: #ff5e3a;
+      --ok: #22c55e;
+    }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      max-width: 820px;
+      margin: 2rem auto;
+      padding: 0 1rem;
+      line-height: 1.5;
+    }
+    h1 { margin-bottom: 0.25rem; }
+    .sub { color: var(--muted); margin-top: 0; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1rem 1.25rem;
+      margin: 1rem 0;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: 0;
+      border-radius: 8px;
+      padding: 0.6rem 1rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.secondary { background: #2b3245; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    input[type="number"] {
+      background: #0f1117;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.4rem 0.6rem;
+      width: 5rem;
+    }
+    pre {
+      background: #0a0c10;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem;
+      max-height: 260px;
+      overflow: auto;
+      font-size: 0.85rem;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.2rem 0.6rem;
+      border-radius: 999px;
+      background: #232838;
+      margin-right: 0.4rem;
+      font-size: 0.85rem;
+    }
+    .score-bar {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin: 0.35rem 0;
+    }
+    .score-label { width: 150px; font-family: monospace; }
+    .bar-track {
+      flex: 1;
+      height: 12px;
+      background: #0a0c10;
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      background: var(--accent);
+      width: 0%;
+      transition: width 80ms linear;
+    }
+    .bar-fill.hot { background: var(--ok); }
+    .warn-banner {
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.5);
+      color: #fcd34d;
+      border-radius: 8px;
+      padding: 0.6rem 0.85rem;
+      margin-top: 0.75rem;
+      font-size: 0.9rem;
+    }
+    .warn-banner.hidden { display: none; }
+    .counts-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 0.75rem;
+      margin: 0.75rem 0;
+    }
+    .count-box {
+      background: #0f1117;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem;
+    }
+    .count-box.ok { border-color: rgba(34, 197, 94, 0.5); }
+    .checklist {
+      margin: 0.5rem 0 0 1.2rem;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+  <h1>RakshaSakhi Voice Model Trainer (Dev Only)</h1>
+  <p class="sub">Human-in-the-loop feedback learning &amp; model export tool. Not linked from the production app.</p>
+
+  <div class="card">
+    <div class="row">
+      <button id="btn-init-dataset" class="secondary">0. Load Base &amp; Existing Examples</button>
+      <label>Epochs: <input id="epochs-input" type="number" min="5" max="100" value="25" /></label>
+      <label>Val Split: <input id="val-input" type="number" min="0" max="0.5" step="0.05" value="0.2" /></label>
+      <button id="btn-load-train">1. Load Examples &amp; Train (v1)</button>
+      <button id="btn-retrain" class="secondary" disabled>Retrain New Version</button>
+      <label>Active Version:
+        <select id="version-select" disabled style="background:#0f1117;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:0.4rem;">
+          <option value="">—</option>
+        </select>
+      </label>
+      <button id="btn-export" disabled>2. Export Selected Version</button>
+      <button id="btn-export-examples" class="secondary" disabled>Export Examples (help-examples.bin)</button>
+    </div>
+    <p id="status-line">Status: Idle</p>
+    <div id="version-compare" style="font-size: 0.9rem; color: var(--muted); margin-bottom: 0.35rem;"></div>
+    <div id="retrain-warning" class="warn-banner hidden"></div>
+    <div><strong>Labels:</strong> <span id="labels-box">—</span></div>
+  </div>
+
+  <div class="card" id="collect-section">
+    <div class="row" style="justify-content: space-between;">
+      <strong>Collect Samples (merges with loaded help-examples.bin)</strong>
+      <button id="btn-undo-sample" class="secondary" disabled>Undo Last Sample</button>
+    </div>
+    <div class="counts-grid">
+      <div class="count-box" id="box-help">
+        <div><strong>help</strong> (min: 60)</div>
+        <div id="count-help" style="font-size: 1.25rem; margin: 0.25rem 0;">0</div>
+        <button class="secondary btn-record" data-label="help" disabled>Record "help" (1s)</button>
+      </div>
+      <div class="count-box" id="box-unknown">
+        <div><strong>unknown</strong> (min: 120)</div>
+        <div id="count-unknown" style="font-size: 1.25rem; margin: 0.25rem 0;">0</div>
+        <button class="secondary btn-record" data-label="unknown" disabled>Record "unknown" (1s)</button>
+      </div>
+      <div class="count-box" id="box-_background_noise_">
+        <div><strong>_background_noise_</strong> (min: 30)</div>
+        <div id="count-_background_noise_" style="font-size: 1.25rem; margin: 0.25rem 0;">0</div>
+        <button class="secondary btn-record" data-label="_background_noise_" disabled>Record Noise (1s)</button>
+      </div>
+    </div>
+    <div id="balance-warning" class="warn-banner hidden"></div>
+    <details style="margin-top: 0.6rem;">
+      <summary style="cursor: pointer; color: var(--muted);">Recording variety checklist</summary>
+      <ul class="checklist">
+        <li><strong>help</strong>: calm and shouting "help", near &amp; far mic distances, quiet room and with background noise (fan, TV, street), multiple speakers if possible.</li>
+        <li><strong>unknown</strong>: confusable words ("hello", "yelp", "hey", "stop", "hell"), normal conversation, coughing, clapping, music.</li>
+        <li><strong>_background_noise_</strong>: ambient room silence, fan/AC hum, street traffic, distant TV/chatter.</li>
+      </ul>
+    </details>
+  </div>
+
+  <div class="card">
+    <strong>Training Log</strong>
+    <pre id="log-box"></pre>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content: space-between;">
+      <strong>Live Test Listen &amp; Human-in-the-Loop Review</strong>
+      <div class="row">
+        <button id="btn-test-listen" class="secondary" disabled>Start Test Listen</button>
+        <button id="btn-test-stop" class="secondary" disabled>Stop</button>
+        <button id="btn-missed" class="secondary" disabled>➕ Missed "help"</button>
+        <button id="btn-export-csv" class="secondary" disabled>Export Session Log (CSV)</button>
+      </div>
+    </div>
+    <div id="listen-state-line" style="font-size: 0.85rem; color: var(--muted); margin-top: 0.35rem;">State: idle | Threshold: 0.68 | callbacksAfterStop: 0</div>
+    <div id="scores-box" style="margin-top: 0.75rem;"></div>
+
+    <div id="review-card" class="warn-banner hidden" style="border-color: rgba(255,94,58,0.6); background: rgba(255,94,58,0.12); color: var(--text);">
+      <div class="row" style="justify-content: space-between;">
+        <div>
+          <strong>Detection triggered!</strong> Did you say <code>"help"</code>?
+          <span id="review-score-text" style="color: var(--muted); margin-left: 0.4rem;"></span>
+        </div>
+        <div class="row">
+          <button id="btn-review-correct" style="background: #16a34a;">✅ Correct</button>
+          <button id="btn-review-wrong" style="background: #dc2626;">❌ Wrong</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="scoreboard" style="margin-top: 0.85rem; padding-top: 0.75rem; border-top: 1px solid var(--border); font-size: 0.9rem;">
+      <strong>Evaluation Scoreboard:</strong>
+      <span id="score-summary">Points: 0 | TP: 0 | FP: 0 | FN: 0 | Precision: — | Recall: — | Accuracy: —</span>
+      <div style="color: var(--muted); font-size: 0.82rem; margin-top: 0.25rem;">
+        Points (+1 Correct, -1 Wrong, -1 Missed) are an evaluation metric for human-in-the-loop feedback learning, not a reinforcement-learning reward.
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/vendor/tf.min.js"></script>
+  <script src="/js/vendor/speech-commands.min.js"></script>
+  <script>
+    (() => {
+      const EXAMPLES_URL = '/assets/model/help-examples.bin';
+      const MODEL_NAME = 'rakshasakhi-help';
+      const RECOMMENDED_MINS = { help: 60, unknown: 120, _background_noise_: 30 };
+
+      const statusLine = document.getElementById('status-line');
+      const labelsBox = document.getElementById('labels-box');
+      const logBox = document.getElementById('log-box');
+      const scoresBox = document.getElementById('scores-box');
+      const epochsInput = document.getElementById('epochs-input');
+      const valInput = document.getElementById('val-input');
+      const btnInitDataset = document.getElementById('btn-init-dataset');
+      const btnLoadTrain = document.getElementById('btn-load-train');
+      const btnExport = document.getElementById('btn-export');
+      const btnExportExamples = document.getElementById('btn-export-examples');
+      const btnUndoSample = document.getElementById('btn-undo-sample');
+      const balanceWarning = document.getElementById('balance-warning');
+      const recordButtons = Array.from(document.querySelectorAll('.btn-record'));
+      const btnTestListen = document.getElementById('btn-test-listen');
+      const btnTestStop = document.getElementById('btn-test-stop');
+
+      let baseRecognizer = null;
+      let transfer = null;
+      let datasetLoaded = false;
+      const undoStack = [];
+
+      function getExampleCountsSafe() {
+        if (!transfer) return {};
+        try {
+          if (transfer.isDatasetEmpty && transfer.isDatasetEmpty()) return {};
+          return transfer.countExamples();
+        } catch (e) {
+          return {};
+        }
+      }
+
+      function refreshSampleCountsUI() {
+        const counts = getExampleCountsSafe();
+        const labels = Object.keys(RECOMMENDED_MINS);
+        const warnings = [];
+        let nonZeroCounts = [];
+
+        labels.forEach((label) => {
+          const count = counts[label] || 0;
+          const min = RECOMMENDED_MINS[label];
+          const el = document.getElementById('count-' + label);
+          const box = document.getElementById('box-' + label);
+          if (el) el.textContent = String(count);
+          if (box) box.classList.toggle('ok', count >= min);
+          if (count < min) {
+            warnings.push(`${label}: ${count}/${min}`);
+          }
+          if (count > 0) nonZeroCounts.push(count);
+        });
+
+        let imbalanceMsg = '';
+        if (nonZeroCounts.length >= 2) {
+          const maxC = Math.max(...nonZeroCounts);
+          const minC = Math.min(...nonZeroCounts);
+          if (maxC > minC * 4) {
+            imbalanceMsg = `Classes are badly unbalanced (max ${maxC} vs min ${minC}). Aim for roughly 1 : 2 : 0.5 (help : unknown : _background_noise_).`;
+          }
+        }
+
+        if (warnings.length > 0 || imbalanceMsg) {
+          const parts = [];
+          if (warnings.length > 0) parts.push('Below recommended minimums: ' + warnings.join(', '));
+          if (imbalanceMsg) parts.push(imbalanceMsg);
+          balanceWarning.textContent = parts.join(' | ');
+          balanceWarning.classList.remove('hidden');
+        } else {
+          balanceWarning.classList.add('hidden');
+        }
+
+        btnUndoSample.disabled = undoStack.length === 0;
+        btnExportExamples.disabled = !transfer || Object.keys(counts).length === 0;
+      }
+
+      function enableCollectionControls(enabled) {
+        recordButtons.forEach((btn) => { btn.disabled = !enabled; });
+        refreshSampleCountsUI();
+      }
+
+      async function ensureBaseAndDatasetLoaded() {
+        if (!baseRecognizer) {
+          setStatus('Loading base BROWSER_FFT model…');
+          log('Creating BROWSER_FFT recognizer…');
+          baseRecognizer = speechCommands.create('BROWSER_FFT');
+          await baseRecognizer.ensureModelLoaded();
+          log('Base model loaded.');
+        }
+        if (!transfer) {
+          transfer = baseRecognizer.createTransfer(MODEL_NAME);
+        }
+        if (!datasetLoaded) {
+          setStatus('Fetching ' + EXAMPLES_URL + '…');
+          const res = await fetch(EXAMPLES_URL);
+          if (res.ok) {
+            const buf = await res.arrayBuffer();
+            transfer.loadExamples(buf, false);
+            datasetLoaded = true;
+            log('Loaded & merged existing examples from ' + EXAMPLES_URL + ': ' + JSON.stringify(getExampleCountsSafe()));
+          } else {
+            datasetLoaded = true;
+            log('No existing help-examples.bin found (HTTP ' + res.status + '); starting fresh dataset.');
+          }
+        }
+        enableCollectionControls(true);
+        const labels = transfer.wordLabels() || Object.keys(RECOMMENDED_MINS);
+        renderLabels(labels);
+      }
+
+      function log(msg) {
+        const line = `[${new Date().toLocaleTimeString()}] ${msg}`;
+        logBox.textContent += line + '\n';
+        logBox.scrollTop = logBox.scrollHeight;
+        console.log(line);
+      }
+
+      function setStatus(text) {
+        statusLine.textContent = 'Status: ' + text;
+      }
+
+      function renderLabels(labels) {
+        labelsBox.innerHTML = '';
+        scoresBox.innerHTML = '';
+        labels.forEach((label) => {
+          const badge = document.createElement('span');
+          badge.className = 'badge';
+          badge.textContent = label;
+          labelsBox.appendChild(badge);
+
+          const row = document.createElement('div');
+          row.className = 'score-bar';
+          row.innerHTML = `
+            <span class="score-label">${label}</span>
+            <div class="bar-track"><div class="bar-fill" id="bar-${label}"></div></div>
+            <span id="val-${label}" style="width: 48px; text-align: right; font-family: monospace;">0.00</span>
+          `;
+          scoresBox.appendChild(row);
+        });
+      }
+
+      btnInitDataset.addEventListener('click', async () => {
+        btnInitDataset.disabled = true;
+        try {
+          await ensureBaseAndDatasetLoaded();
+          setStatus('Dataset loaded and ready for recording or training.');
+        } catch (err) {
+          log('ERROR: ' + err.message);
+          setStatus('Error — see log');
+          console.error(err);
+        } finally {
+          btnInitDataset.disabled = false;
+        }
+      });
+
+      recordButtons.forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const label = btn.dataset.label;
+          if (!label) return;
+          if (transfer && typeof transfer.isListening === 'function' && transfer.isListening()) {
+            setStatus('Stop Live Test before recording samples.');
+            return;
+          }
+          recordButtons.forEach((b) => { b.disabled = true; });
+          try {
+            await ensureBaseAndDatasetLoaded();
+            setStatus(`Recording "${label}" (1 second)…`);
+            const beforeIds = new Set(
+              (transfer.dataset && transfer.dataset.label2Ids && transfer.dataset.label2Ids[label])
+                ? transfer.dataset.label2Ids[label]
+                : []
+            );
+            await transfer.collectExample(label);
+            const afterList = (transfer.dataset && transfer.dataset.label2Ids && transfer.dataset.label2Ids[label])
+              ? transfer.dataset.label2Ids[label]
+              : [];
+            const addedUid = afterList.find((id) => !beforeIds.has(id)) || afterList[afterList.length - 1];
+            if (addedUid) {
+              undoStack.push({ uid: addedUid, label });
+            }
+            log(`Recorded 1 sample for "${label}" (total: ${getExampleCountsSafe()[label] || 0}).`);
+            setStatus(`Recorded "${label}". Ready.`);
+          } catch (err) {
+            log('Record ERROR: ' + err.message);
+            setStatus('Record error — see log');
+            console.error(err);
+          } finally {
+            enableCollectionControls(true);
+          }
+        });
+      });
+
+      btnUndoSample.addEventListener('click', () => {
+        const last = undoStack.pop();
+        if (!last || !transfer || !transfer.dataset) return;
+        try {
+          transfer.dataset.removeExample(last.uid);
+          if (typeof transfer.collectVocabulary === 'function') {
+            transfer.collectVocabulary();
+          }
+          log(`Undid last "${last.label}" sample (uid=${last.uid}).`);
+          setStatus(`Removed last "${last.label}" sample.`);
+        } catch (err) {
+          log('Undo ERROR: ' + err.message);
+          console.error(err);
+        }
+        refreshSampleCountsUI();
+      });
+
+      btnExportExamples.addEventListener('click', () => {
+        if (!transfer) return;
+        try {
+          const serialized = transfer.serializeExamples();
+          const blob = new Blob([serialized], { type: 'application/octet-stream' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'help-examples.bin';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          log(`Exported merged help-examples.bin (${serialized.byteLength} bytes, counts=${JSON.stringify(getExampleCountsSafe())}).`);
+          setStatus('Exported help-examples.bin. Replace frontend/assets/model/help-examples.bin with it.');
+        } catch (err) {
+          log('Export Examples ERROR: ' + err.message);
+          console.error(err);
+        }
+      });
+
+      const THRESHOLD = 0.68; // Must match production threshold in frontend/js/tfjs-voice.js
+      const btnRetrain = document.getElementById('btn-retrain');
+      const versionSelect = document.getElementById('version-select');
+      const versionCompare = document.getElementById('version-compare');
+      const retrainWarning = document.getElementById('retrain-warning');
+      const btnMissed = document.getElementById('btn-missed');
+      const btnExportCsv = document.getElementById('btn-export-csv');
+      const listenStateLine = document.getElementById('listen-state-line');
+      const reviewCard = document.getElementById('review-card');
+      const reviewScoreText = document.getElementById('review-score-text');
+      const btnReviewCorrect = document.getElementById('btn-review-correct');
+      const btnReviewWrong = document.getElementById('btn-review-wrong');
+      const scoreSummary = document.getElementById('score-summary');
+
+      const modelVersions = []; // { version, recognizer, trainAcc, valAcc, timestamp }
+      let activeVersionIndex = -1;
+      const sessionLog = []; // { timestamp, score, threshold, verdict, modelVersion }
+      const stats = { points: 0, tp: 0, fp: 0, fn: 0 };
+      let pendingDetection = null; // { score, spectrogram, timestamp }
+
+      // Part C: Explicit state machine for Live Test listening
+      let listenState = 'idle'; // 'idle' | 'starting' | 'listening' | 'stopping'
+      let listenActive = false;
+      let listenSessionId = 0;
+      let callbacksAfterStop = 0;
+      let uiRafId = null;
+
+      function updateListenStateUI() {
+        listenStateLine.textContent =
+          `State: ${listenState} | Threshold: ${THRESHOLD} | callbacksAfterStop: ${callbacksAfterStop}`;
+        btnTestListen.disabled = activeVersionIndex < 0 || listenState !== 'idle';
+        btnTestStop.disabled = listenState !== 'listening' && listenState !== 'starting';
+        btnMissed.disabled = !transfer || listenState === 'starting' || listenState === 'stopping';
+      }
+
+      function resetScoreBars() {
+        if (uiRafId != null) {
+          cancelAnimationFrame(uiRafId);
+          uiRafId = null;
+        }
+        const labels = transfer ? (transfer.wordLabels() || Object.keys(RECOMMENDED_MINS)) : Object.keys(RECOMMENDED_MINS);
+        labels.forEach((label) => {
+          const bar = document.getElementById('bar-' + label);
+          const val = document.getElementById('val-' + label);
+          if (bar) {
+            bar.style.width = '0%';
+            bar.classList.remove('hot');
+          }
+          if (val) val.textContent = '0.00';
+        });
+      }
+
+      function updateScoreboardUI() {
+        const precDenom = stats.tp + stats.fp;
+        const recDenom = stats.tp + stats.fn;
+        const accDenom = stats.tp + stats.fp + stats.fn;
+        const prec = precDenom > 0 ? (stats.tp / precDenom).toFixed(3) : '—';
+        const rec = recDenom > 0 ? (stats.tp / recDenom).toFixed(3) : '—';
+        const acc = accDenom > 0 ? (stats.tp / accDenom).toFixed(3) : '—';
+        scoreSummary.textContent =
+          `Points: ${stats.points} | TP: ${stats.tp} | FP: ${stats.fp} | FN: ${stats.fn} | Precision: ${prec} | Recall: ${rec} | Accuracy: ${acc}`;
+        btnExportCsv.disabled = sessionLog.length === 0;
+      }
+
+      function recordVerdict(verdict, score, timestamp = new Date().toISOString()) {
+        const verLabel = activeVersionIndex >= 0 ? `v${modelVersions[activeVersionIndex].version}` : 'none';
+        sessionLog.push({ timestamp, score: Number(score.toFixed(4)), threshold: THRESHOLD, verdict, modelVersion: verLabel });
+        if (verdict === 'correct') {
+          stats.points += 1;
+          stats.tp += 1;
+        } else if (verdict === 'wrong') {
+          stats.points -= 1;
+          stats.fp += 1;
+        } else if (verdict === 'missed') {
+          stats.points -= 1;
+          stats.fn += 1;
+        }
+        updateScoreboardUI();
+      }
+
+      function isValidSpectrogram(spec, rec) {
+        if (!spec || !spec.data || typeof spec.frameSize !== 'number') return false;
+        const shape = rec && typeof rec.modelInputShape === 'function' ? rec.modelInputShape() : null;
+        if (Array.isArray(shape) && shape.length === 4) {
+          const expectedLen = shape[1] * shape[2];
+          return spec.frameSize === shape[2] && spec.data.length === expectedLen;
+        }
+        return spec.data.length > 0 && spec.data.length % spec.frameSize === 0;
+      }
+
+      function addSpectrogramExample(label, spec) {
+        if (!transfer || !transfer.dataset || !isValidSpectrogram(spec, transfer)) {
+          throw new Error('Invalid or missing spectrogram shape for "' + label + '"');
+        }
+        const beforeIds = new Set(
+          (transfer.dataset.label2Ids && transfer.dataset.label2Ids[label]) ? transfer.dataset.label2Ids[label] : []
+        );
+        transfer.dataset.addExample({
+          label,
+          spectrogram: { data: new Float32Array(spec.data), frameSize: spec.frameSize }
+        });
+        if (typeof transfer.collectVocabulary === 'function') {
+          transfer.collectVocabulary();
+        }
+        const afterList = (transfer.dataset.label2Ids && transfer.dataset.label2Ids[label]) ? transfer.dataset.label2Ids[label] : [];
+        const addedUid = afterList.find((id) => !beforeIds.has(id)) || afterList[afterList.length - 1];
+        if (addedUid) undoStack.push({ uid: addedUid, label });
+        refreshSampleCountsUI();
+      }
+
+      function renderVersionSelect() {
+        versionSelect.innerHTML = '';
+        modelVersions.forEach((v, idx) => {
+          const opt = document.createElement('option');
+          opt.value = String(idx);
+          const valStr = v.valAcc != null ? `val_acc=${v.valAcc.toFixed(3)}` : 'no val';
+          opt.textContent = `v${v.version} (${valStr})`;
+          versionSelect.appendChild(opt);
+        });
+        versionSelect.disabled = modelVersions.length === 0;
+        if (activeVersionIndex >= 0) {
+          versionSelect.value = String(activeVersionIndex);
+        }
+        btnExport.disabled = activeVersionIndex < 0;
+        btnRetrain.disabled = modelVersions.length === 0;
+        updateListenStateUI();
+      }
+
+      versionSelect.addEventListener('change', async () => {
+        const idx = parseInt(versionSelect.value, 10);
+        if (Number.isNaN(idx) || !modelVersions[idx]) return;
+        if (listenState !== 'idle') {
+          await stopLiveTest();
+        }
+        activeVersionIndex = idx;
+        btnExport.disabled = false;
+        log(`Switched active model to v${modelVersions[idx].version}.`);
+      });
+
+      async function trainNewVersion({ isRetrain = false } = {}) {
+        btnLoadTrain.disabled = true;
+        btnRetrain.disabled = true;
+        btnExport.disabled = true;
+        retrainWarning.classList.add('hidden');
+        logBox.textContent = '';
+
+        try {
+          if (listenState !== 'idle') {
+            await stopLiveTest();
+          }
+          await ensureBaseAndDatasetLoaded();
+
+          const nextVersion = modelVersions.length + 1;
+          let targetTransfer = transfer;
+          if (isRetrain) {
+            // Retrain from scratch on the full accumulated dataset
+            const serialized = transfer.serializeExamples();
+            targetTransfer = baseRecognizer.createTransfer(`${MODEL_NAME}-v${nextVersion}`);
+            targetTransfer.loadExamples(serialized, true);
+            transfer = targetTransfer;
+          }
+
+          const counts = getExampleCountsSafe();
+          const labels = targetTransfer.wordLabels();
+          log(`Dataset counts (v${nextVersion}): ` + JSON.stringify(counts));
+          log('Word labels: ' + JSON.stringify(labels));
+          renderLabels(labels);
+          refreshSampleCountsUI();
+
+          const epochs = Math.max(1, parseInt(epochsInput.value, 10) || 25);
+          const validationSplit = Math.min(0.5, Math.max(0, parseFloat(valInput.value) || 0.2));
+
+          setStatus(`Training v${nextVersion} (${epochs} epochs, valSplit=${validationSplit})…`);
+          log(`Starting training v${nextVersion}: epochs=${epochs}, validationSplit=${validationSplit}`);
+          const t0 = performance.now();
+          let lastTrainAcc = null;
+          let lastValAcc = null;
+
+          await targetTransfer.train({
+            epochs,
+            validationSplit,
+            callback: {
+              onEpochEnd: async (epoch, logs) => {
+                const acc = logs.acc ?? logs.accuracy ?? 0;
+                const valAccVal = logs.val_acc ?? logs.val_accuracy ?? null;
+                lastTrainAcc = acc;
+                if (valAccVal != null) lastValAcc = valAccVal;
+                const valLoss = logs.val_loss != null ? ` val_loss=${logs.val_loss.toFixed(4)}` : '';
+                const valAccStr = valAccVal != null ? ` val_acc=${valAccVal.toFixed(4)}` : '';
+                log(`Epoch ${epoch + 1}/${epochs}: loss=${logs.loss.toFixed(4)} acc=${acc.toFixed(4)}${valLoss}${valAccStr}`);
+              }
+            }
+          });
+
+          const elapsed = Math.round(performance.now() - t0);
+          log(`Training v${nextVersion} complete in ${elapsed} ms.`);
+
+          const prevVersion = modelVersions.length > 0 ? modelVersions[modelVersions.length - 1] : null;
+          modelVersions.push({
+            version: nextVersion,
+            recognizer: targetTransfer,
+            trainAcc: lastTrainAcc,
+            valAcc: lastValAcc,
+            timestamp: new Date().toISOString()
+          });
+          activeVersionIndex = modelVersions.length - 1;
+          renderVersionSelect();
+
+          if (prevVersion && prevVersion.valAcc != null && lastValAcc != null) {
+            versionCompare.textContent =
+              `Previous v${prevVersion.version} val_acc: ${prevVersion.valAcc.toFixed(4)} → New v${nextVersion} val_acc: ${lastValAcc.toFixed(4)}`;
+            if (lastValAcc < prevVersion.valAcc) {
+              retrainWarning.textContent =
+                `Warning: v${nextVersion} has lower validation accuracy (${lastValAcc.toFixed(4)}) than v${prevVersion.version} (${prevVersion.valAcc.toFixed(4)}). You can still select v${prevVersion.version} in the dropdown to export.`;
+              retrainWarning.classList.remove('hidden');
+            }
+          } else if (lastValAcc != null) {
+            versionCompare.textContent = `v${nextVersion} val_acc: ${lastValAcc.toFixed(4)}`;
+          }
+
+          setStatus(`v${nextVersion} trained and ready to test or export.`);
+        } catch (err) {
+          log('ERROR: ' + err.message);
+          setStatus('Error — see log');
+          console.error(err);
+        } finally {
+          btnLoadTrain.disabled = false;
+          renderVersionSelect();
+        }
+      }
+
+      btnLoadTrain.addEventListener('click', () => trainNewVersion({ isRetrain: false }));
+      btnRetrain.addEventListener('click', () => trainNewVersion({ isRetrain: true }));
+
+      btnExport.addEventListener('click', async () => {
+        const entry = modelVersions[activeVersionIndex];
+        const rec = entry ? entry.recognizer : transfer;
+        if (!rec) return;
+        try {
+          setStatus(`Exporting v${entry ? entry.version : 1} model.json, model.weights.bin, and metadata.json…`);
+          await rec.save('downloads://model');
+          log(`Triggered download of model.json and model.weights.bin (v${entry ? entry.version : 1})`);
+
+          const metadata = typeof rec.getMetadata === 'function'
+            ? rec.getMetadata()
+            : {
+                tfjsSpeechCommandsVersion: speechCommands.version || '0.5.4',
+                modelName: MODEL_NAME,
+                timeStamp: new Date().toISOString(),
+                wordLabels: rec.wordLabels()
+              };
+
+          const blob = new Blob([JSON.stringify(metadata, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'metadata.json';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+
+          log('Triggered download of metadata.json: ' + JSON.stringify(metadata));
+          setStatus('Exported! Copy files into frontend/assets/model/.');
+        } catch (err) {
+          log('Export ERROR: ' + err.message);
+          console.error(err);
+        }
+      });
+
+      async function forceReleaseAudioHardware(rec) {
+        const candidates = [rec, baseRecognizer].filter(Boolean);
+        for (const r of candidates) {
+          const ext = r.audioDataExtractor;
+          if (!ext) continue;
+          try {
+            if (ext.stream && typeof ext.stream.getTracks === 'function') {
+              ext.stream.getTracks().forEach((track) => {
+                try { track.stop(); } catch (e) { /* ignore */ }
+              });
+              ext.stream = null;
+            }
+          } catch (e) { /* ignore */ }
+          try {
+            if (ext.audioContext && ext.audioContext.state !== 'closed' && typeof ext.audioContext.close === 'function') {
+              await ext.audioContext.close();
+            }
+          } catch (e) { /* ignore */ }
+        }
+      }
+
+      async function stopLiveTest() {
+        if (listenState === 'idle' || listenState === 'stopping') return;
+        // 1. Flip flags and increment session token FIRST so any in-flight callback exits on line 1
+        listenState = 'stopping';
+        listenActive = false;
+        listenSessionId += 1;
+        updateListenStateUI();
+
+        if (uiRafId != null) {
+          cancelAnimationFrame(uiRafId);
+          uiRafId = null;
+        }
+
+        const entry = modelVersions[activeVersionIndex];
+        const rec = entry ? entry.recognizer : transfer;
+        try {
+          if (rec && typeof rec.isListening === 'function' && rec.isListening()) {
+            await rec.stopListening();
+          }
+        } catch (e) {
+          console.warn('[DevTest] stopListening notice:', e);
+        }
+        await forceReleaseAudioHardware(rec);
+
+        resetScoreBars();
+        listenState = 'idle';
+        updateListenStateUI();
+        setStatus(`Test listen stopped. callbacksAfterStop=${callbacksAfterStop}`);
+        log(`[DevTest] Stopped cleanly. callbacksAfterStop=${callbacksAfterStop}`);
+      }
+
+      async function startLiveTest() {
+        if (listenState !== 'idle') return;
+        const entry = modelVersions[activeVersionIndex];
+        const rec = entry ? entry.recognizer : transfer;
+        if (!rec) return;
+
+        listenState = 'starting';
+        listenActive = true;
+        const mySession = ++listenSessionId;
+        updateListenStateUI();
+
+        try {
+          const labels = rec.wordLabels();
+          const helpIdx = labels.indexOf('help');
+          await rec.listen((result) => {
+            if (!listenActive || listenState !== 'listening' || mySession !== listenSessionId) {
+              callbacksAfterStop += 1;
+              console.warn('[DevTest] callbacksAfterStop:', callbacksAfterStop);
+              return;
+            }
+
+            if (uiRafId != null) cancelAnimationFrame(uiRafId);
+            uiRafId = requestAnimationFrame(() => {
+              if (!listenActive || listenState !== 'listening' || mySession !== listenSessionId) return;
+              labels.forEach((label, idx) => {
+                const score = result.scores[idx] || 0;
+                const bar = document.getElementById('bar-' + label);
+                const val = document.getElementById('val-' + label);
+                if (bar) {
+                  bar.style.width = Math.round(score * 100) + '%';
+                  bar.classList.toggle('hot', label === 'help' && score >= THRESHOLD);
+                }
+                if (val) val.textContent = score.toFixed(2);
+              });
+            });
+
+            const helpScore = helpIdx >= 0 ? (result.scores[helpIdx] || 0) : 0;
+            if (helpScore >= THRESHOLD && !pendingDetection) {
+              pendingDetection = {
+                score: helpScore,
+                spectrogram: result.spectrogram,
+                timestamp: new Date().toISOString()
+              };
+              reviewScoreText.textContent = `(score=${helpScore.toFixed(3)}, v${entry ? entry.version : 1})`;
+              reviewCard.classList.remove('hidden');
+            }
+          }, {
+            probabilityThreshold: 0.35,
+            overlapFactor: 0.75,
+            invokeCallbackOnNoiseAndUnknown: true,
+            includeSpectrogram: true
+          });
+
+          if (!listenActive || mySession !== listenSessionId) {
+            await stopLiveTest();
+            return;
+          }
+
+          listenState = 'listening';
+          updateListenStateUI();
+          setStatus(`Listening (v${entry ? entry.version : 1})… say "help"`);
+        } catch (err) {
+          listenActive = false;
+          listenState = 'idle';
+          await forceReleaseAudioHardware(rec);
+          updateListenStateUI();
+          log('Listen ERROR: ' + err.message);
+          console.error(err);
+        }
+      }
+
+      btnTestListen.addEventListener('click', startLiveTest);
+      btnTestStop.addEventListener('click', stopLiveTest);
+
+      btnReviewCorrect.addEventListener('click', () => {
+        if (!pendingDetection) return;
+        try {
+          addSpectrogramExample('help', pendingDetection.spectrogram);
+          recordVerdict('correct', pendingDetection.score, pendingDetection.timestamp);
+          log(`Review ✅ Correct: added spectrogram to "help" (score=${pendingDetection.score.toFixed(3)}).`);
+        } catch (err) {
+          log('Review error: ' + err.message);
+        } finally {
+          pendingDetection = null;
+          reviewCard.classList.add('hidden');
+        }
+      });
+
+      btnReviewWrong.addEventListener('click', () => {
+        if (!pendingDetection) return;
+        try {
+          addSpectrogramExample('unknown', pendingDetection.spectrogram);
+          recordVerdict('wrong', pendingDetection.score, pendingDetection.timestamp);
+          log(`Review ❌ Wrong: added false-trigger spectrogram to "unknown" (score=${pendingDetection.score.toFixed(3)}).`);
+        } catch (err) {
+          log('Review error: ' + err.message);
+        } finally {
+          pendingDetection = null;
+          reviewCard.classList.add('hidden');
+        }
+      });
+
+      btnMissed.addEventListener('click', async () => {
+        if (!transfer) return;
+        const wasListening = listenState === 'listening';
+        if (wasListening) {
+          await stopLiveTest();
+        }
+        btnMissed.disabled = true;
+        try {
+          setStatus('Missed "help": Say "help" now (recording 1s)…');
+          const beforeIds = new Set(
+            (transfer.dataset && transfer.dataset.label2Ids && transfer.dataset.label2Ids.help)
+              ? transfer.dataset.label2Ids.help
+              : []
+          );
+          await transfer.collectExample('help');
+          const afterList = (transfer.dataset && transfer.dataset.label2Ids && transfer.dataset.label2Ids.help)
+            ? transfer.dataset.label2Ids.help
+            : [];
+          const addedUid = afterList.find((id) => !beforeIds.has(id)) || afterList[afterList.length - 1];
+          if (addedUid) undoStack.push({ uid: addedUid, label: 'help' });
+          refreshSampleCountsUI();
+          recordVerdict('missed', 0);
+          log('Review ➕ Missed: collected fresh "help" sample and recorded FN (-1 point).');
+          setStatus('Collected missed "help" sample.');
+        } catch (err) {
+          log('Missed sample ERROR: ' + err.message);
+        } finally {
+          updateListenStateUI();
+          if (wasListening && activeVersionIndex >= 0) {
+            await startLiveTest();
+          }
+        }
+      });
+
+      btnExportCsv.addEventListener('click', () => {
+        if (sessionLog.length === 0) return;
+        const header = 'timestamp,help_score,threshold,verdict,model_version';
+        const rows = sessionLog.map((r) =>
+          `${r.timestamp},${r.score},${r.threshold},${r.verdict},${r.modelVersion}`
+        );
+        const csv = [header, ...rows].join('\n');
+        const blob = new Blob([csv], { type: 'text/csv' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `rakshasakhi-eval-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        log(`Exported ${sessionLog.length} session review rows to CSV.`);
+      });
+    })();
+  </script>
+</body>
+</html>

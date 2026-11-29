@@ -40,3 +40,14 @@ pip install -r requirements.txt
 ## Run the FastAPI Backend:
 cd backend
 uvicorn main:app --reload
+```
+
+---
+
+## 🎙️ Voice Trigger ("help" Keyword Detection)
+
+RakshaSakhi detects the spoken keyword **"help"** fully on-device using TensorFlow.js (`4.20.0`) and `@tensorflow-models/speech-commands` (`0.5.4`), both self-hosted under `frontend/js/vendor/`.
+
+* **Pre-trained model & one-time export**: Instead of downloading the base model and re-training on every page load, the app loads a pre-trained, self-contained model from `frontend/assets/model/` (`model.json`, `model.weights.bin`, and `metadata.json`). To regenerate these files from `frontend/assets/model/help-examples.bin`, run the backend, open `/dev/train-export.html`, train, and export (see `frontend/dev/README.md`). If the exported model files are missing, `frontend/js/tfjs-voice.js` falls back to runtime training from `help-examples.bin` with a console warning.
+* **Offline caching**: `frontend/service-worker.js` precaches the app shell, self-hosted TF.js libraries, voice model files, and `siren.mp3` (cache-first for static assets, network-only for `/api/*`), so the voice trigger and siren work offline after the first visit.
+* **Browser microphone limitation**: Browsers require a user gesture to start audio capture / `AudioContext` and do not allow silent background listening when the app is closed or unpermitted. On first visit, tap the **Audio Alert** button once it shows **Ready** (or tap during **Preparing…** to auto-arm as soon as loading finishes). If microphone permission was already granted during onboarding, the app attempts to auto-arm on later visits and falls back to **Ready** (one tap to arm) if the browser blocks `AudioContext` without a gesture.

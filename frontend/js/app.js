@@ -482,113 +482,192 @@ document.addEventListener('DOMContentLoaded', () => {
     const voiceMicIcon = document.getElementById('voice-mic-icon');
     const voiceStatusText = document.getElementById('voice-status-text');
     let voiceOn = false;
-    let voiceStartTimer = null;
+    let voiceTransitioning = false;
+    let pendingVoiceStart = false;
+    let voiceError = false;
+    let voicePreloadStarted = false;
 
     function updateVoiceTriggerUI(state) {
         if (!voiceTriggerBtn) return;
 
         if (state === 'active' || state === 'listening' || state === true) {
-            voiceTriggerBtn.classList.remove('inactive', 'loading', 'error');
+            voiceTriggerBtn.classList.remove('inactive', 'loading', 'ready', 'error');
             voiceTriggerBtn.classList.add('active', 'listening');
             voiceTriggerBtn.setAttribute('aria-pressed', 'true');
+            voiceTriggerBtn.setAttribute('aria-busy', 'false');
             voiceTriggerBtn.setAttribute('title', 'Audio Alert: Listening for "Help" - Tap to disable');
-            if (voiceStatusText) voiceStatusText.innerHTML = 'Audio<br>Alert';
-        } else if (state === 'loading') {
-            voiceTriggerBtn.classList.remove('inactive', 'active', 'listening', 'error');
+            if (voiceStatusText) voiceStatusText.innerHTML = 'Listening';
+        } else if (state === 'loading' || state === 'preparing') {
+            voiceTriggerBtn.classList.remove('inactive', 'active', 'listening', 'ready', 'error');
             voiceTriggerBtn.classList.add('loading');
             voiceTriggerBtn.setAttribute('aria-pressed', 'false');
-            if (voiceStatusText) voiceStatusText.innerHTML = 'Loading<br>Model…';
+            voiceTriggerBtn.setAttribute('aria-busy', 'true');
+            voiceTriggerBtn.setAttribute(
+                'title',
+                pendingVoiceStart
+                    ? 'Preparing voice model… Will start listening automatically when ready'
+                    : 'Preparing voice model… Tap to queue listening'
+            );
+            if (voiceStatusText) voiceStatusText.innerHTML = 'Preparing…';
+        } else if (state === 'ready') {
+            voiceTriggerBtn.classList.remove('active', 'listening', 'loading', 'error');
+            voiceTriggerBtn.classList.add('inactive', 'ready');
+            voiceTriggerBtn.setAttribute('aria-pressed', 'false');
+            voiceTriggerBtn.setAttribute('aria-busy', 'false');
+            voiceTriggerBtn.setAttribute('title', 'Voice Trigger Ready - Tap to arm listening');
+            if (voiceStatusText) voiceStatusText.innerHTML = 'Ready';
         } else if (state === 'error') {
-            voiceTriggerBtn.classList.remove('inactive', 'active', 'listening', 'loading');
+            voiceTriggerBtn.classList.remove('inactive', 'active', 'listening', 'loading', 'ready');
             voiceTriggerBtn.classList.add('error');
             voiceTriggerBtn.setAttribute('aria-pressed', 'false');
+            voiceTriggerBtn.setAttribute('aria-busy', 'false');
+            voiceTriggerBtn.setAttribute('title', 'Voice Trigger Error - Tap to retry');
             if (voiceStatusText) voiceStatusText.innerHTML = 'Audio<br>Error';
         } else {
             // Inactive / OFF state
-            voiceTriggerBtn.classList.remove('active', 'listening', 'loading', 'error');
+            voiceTriggerBtn.classList.remove('active', 'listening', 'loading', 'ready', 'error');
             voiceTriggerBtn.classList.add('inactive');
             voiceTriggerBtn.setAttribute('aria-pressed', 'false');
+            voiceTriggerBtn.setAttribute('aria-busy', 'false');
             voiceTriggerBtn.setAttribute('title', 'Audio Alert is OFF - Tap to enable Voice Trigger');
             if (voiceStatusText) voiceStatusText.innerHTML = 'Audio<br>Alert';
         }
     }
 
+    async function getMicPermissionState() {
+        if (!navigator.permissions || typeof navigator.permissions.query !== 'function') {
+            return 'unknown';
+        }
+        try {
+            const status = await navigator.permissions.query({ name: 'microphone' });
+            return status && status.state ? status.state : 'unknown';
+        } catch (e) {
+            return 'unknown';
+        }
+    }
+
+    function requestMicrophonePermissionOnGesture() {
+        if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+            return;
+        }
+        getMicPermissionState().then((state) => {
+            if (state === 'granted' || state === 'denied') return;
+            navigator.mediaDevices.getUserMedia({ audio: true })
+                .then((stream) => {
+                    stream.getTracks().forEach((track) => track.stop());
+                })
+                .catch(() => {
+                    // User declined or unavailable; they can still grant on mic tap later
+                });
+        });
+    }
+
+    async function startVoiceListening({ silentGestureBlock = false } = {}) {
+        try {
+            await VoiceTrigger.start({
+                onStatus: () => {
+                    if (typeof VoiceTrigger !== 'undefined' && VoiceTrigger.isListening()) {
+                        voiceOn = true;
+                        voiceError = false;
+                        updateVoiceTriggerUI('listening');
+                    }
+                },
+                onTrigger: () => {
+                    if (!voiceOn || (typeof VoiceTrigger.isListening === 'function' && !VoiceTrigger.isListening())) {
+                        console.log('⚠️ Voice trigger ignored because Audio Alert is OFF');
+                        return;
+                    }
+                    console.log('🚨 VOICE KEYWORD "HELP" DETECTED - EXECUTING IMMEDIATE SOS ALERT');
+                    const now = new Date();
+                    triggerTimestamp = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                    if (statusTime) statusTime.innerText = triggerTimestamp;
+                    currentMode = 'emergency';
+                    triggerSource = 'voice';
+                    if (btnSOS) {
+                        btnSOS.classList.add('triggered');
+                        setTimeout(() => btnSOS.classList.remove('triggered'), 1000);
+                    }
+                    // Immediate execution of emergency SOS alert pipeline with zero delay
+                    executeEmergencySos();
+                }
+            });
+
+            if (typeof VoiceTrigger !== 'undefined' && typeof VoiceTrigger.isListening === 'function' && VoiceTrigger.isListening()) {
+                voiceOn = true;
+                voiceError = false;
+                updateVoiceTriggerUI('listening');
+            } else {
+                voiceOn = false;
+                updateVoiceTriggerUI(VoiceTrigger.isReady() ? 'ready' : 'off');
+            }
+        } catch (err) {
+            if (typeof VoiceTrigger !== 'undefined' && typeof VoiceTrigger.isListening === 'function' && VoiceTrigger.isListening()) {
+                voiceOn = true;
+                voiceError = false;
+                updateVoiceTriggerUI('listening');
+                return;
+            }
+            voiceOn = false;
+            if (silentGestureBlock) {
+                // Normal browser autoplay/AudioContext block without user gesture; stay Ready with no error
+                updateVoiceTriggerUI(typeof VoiceTrigger !== 'undefined' && VoiceTrigger.isReady() ? 'ready' : 'off');
+                return;
+            }
+            console.warn('Voice trigger start notice:', err);
+            voiceError = true;
+            updateVoiceTriggerUI('error');
+        }
+    }
+
     async function toggleVoiceDetection() {
         if (typeof VoiceTrigger === 'undefined') {
-            updateVoiceTriggerUI('error');
+            console.warn('VoiceTrigger is not available');
+            voiceOn = false;
+            updateVoiceTriggerUI('off');
+            return;
+        }
+        if (voiceTransitioning) {
             return;
         }
         const hasActiveClass = !!(voiceTriggerBtn && (voiceTriggerBtn.classList.contains('active') || voiceTriggerBtn.classList.contains('listening')));
         const isListeningNow = voiceOn || (typeof VoiceTrigger.isListening === 'function' && VoiceTrigger.isListening()) || hasActiveClass;
         if (isListeningNow) {
-            if (voiceStartTimer) {
-                clearTimeout(voiceStartTimer);
-                voiceStartTimer = null;
-            }
+            voiceTransitioning = true;
+            voiceOn = false;
+            pendingVoiceStart = false;
+            updateVoiceTriggerUI(typeof VoiceTrigger.isReady === 'function' && VoiceTrigger.isReady() ? 'ready' : 'off');
             try {
-                VoiceTrigger.stop();
+                await VoiceTrigger.stop();
             } catch (e) {
                 console.warn('VoiceTrigger stop notice:', e);
+            } finally {
+                voiceTransitioning = false;
+                updateVoiceTriggerUI(typeof VoiceTrigger.isReady === 'function' && VoiceTrigger.isReady() ? 'ready' : 'off');
             }
-            voiceOn = false;
-            updateVoiceTriggerUI('off');
             return;
         }
-        try {
-            const isAlreadyReady = typeof VoiceTrigger.isReady === 'function' && VoiceTrigger.isReady();
-            if (!isAlreadyReady) {
+
+        const isAlreadyReady = typeof VoiceTrigger.isReady === 'function' && VoiceTrigger.isReady();
+        if (!isAlreadyReady) {
+            if (voiceError) {
+                voiceError = false;
+                pendingVoiceStart = true;
                 updateVoiceTriggerUI('loading');
-            }
-            await Promise.race([
-                VoiceTrigger.start({
-                    onStatus: () => {
-                        if (typeof VoiceTrigger !== 'undefined' && VoiceTrigger.isListening()) {
-                            voiceOn = true;
-                            updateVoiceTriggerUI('listening');
-                        }
-                    },
-                    onTrigger: () => {
-                        if (!voiceOn || (typeof VoiceTrigger.isListening === 'function' && !VoiceTrigger.isListening())) {
-                            console.log('⚠️ Voice trigger ignored because Audio Alert is OFF');
-                            return;
-                        }
-                        console.log('🚨 VOICE KEYWORD "HELP" DETECTED - EXECUTING IMMEDIATE SOS ALERT');
-                        const now = new Date();
-                        triggerTimestamp = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                        if (statusTime) statusTime.innerText = triggerTimestamp;
-                        currentMode = 'emergency';
-                        triggerSource = 'voice';
-                        if (btnSOS) {
-                            btnSOS.classList.add('triggered');
-                            setTimeout(() => btnSOS.classList.remove('triggered'), 1000);
-                        }
-                        // Immediate execution of emergency SOS alert pipeline with zero delay
-                        executeEmergencySos();
-                    }
-                }),
-                new Promise((_, reject) => {
-                    voiceStartTimer = setTimeout(() => reject(new Error('Voice trigger start timed out')), 25000);
-                })
-            ]).finally(() => {
-                if (voiceStartTimer) {
-                    clearTimeout(voiceStartTimer);
-                    voiceStartTimer = null;
-                }
-            });
-            voiceOn = true;
-            updateVoiceTriggerUI('listening');
-        } catch (err) {
-            if (typeof VoiceTrigger !== 'undefined' && typeof VoiceTrigger.isListening === 'function' && VoiceTrigger.isListening()) {
-                voiceOn = true;
-                updateVoiceTriggerUI('listening');
+                preloadVoiceModel(true);
                 return;
             }
-            console.error('Voice trigger failed:', err);
-            voiceOn = false;
-            updateVoiceTriggerUI('error');
-            setTimeout(() => {
-                if (!voiceOn) updateVoiceTriggerUI('off');
-            }, 2500);
+            // Still preparing: remember intent and auto-arm once preparation finishes (no duplicate load)
+            pendingVoiceStart = !pendingVoiceStart;
+            updateVoiceTriggerUI('loading');
+            preloadVoiceModel(false);
+            return;
+        }
+
+        voiceTransitioning = true;
+        try {
+            await startVoiceListening();
+        } finally {
+            voiceTransitioning = false;
         }
     }
 
@@ -598,28 +677,50 @@ document.addEventListener('DOMContentLoaded', () => {
         voiceIndicator.addEventListener('click', toggleVoiceDetection);
     }
 
-    // Eagerly preload voice model in the background on dashboard / page load
-    let voicePreloadStarted = false;
-    async function preloadVoiceModel() {
-        if (voicePreloadStarted) return;
+    // Eagerly preload voice model in the background on page load
+    async function preloadVoiceModel(forceRetry = false) {
+        if (voicePreloadStarted && !forceRetry) return;
         if (typeof VoiceTrigger === 'undefined' || typeof VoiceTrigger.preload !== 'function') {
             return;
         }
         voicePreloadStarted = true;
+        voiceError = false;
+        updateVoiceTriggerUI('loading');
         console.log('[VoiceTrigger] Starting background voice model preload...');
         try {
             await VoiceTrigger.preload((status) => {
                 console.log('[VoiceTrigger] Preload status:', status);
             });
             console.log('[VoiceTrigger] Background voice model preload complete (ready for instant activation).');
+
+            if (pendingVoiceStart) {
+                pendingVoiceStart = false;
+                await startVoiceListening();
+                return;
+            }
+
+            const micState = await getMicPermissionState();
+            if (micState === 'granted') {
+                await startVoiceListening({ silentGestureBlock: true });
+            } else {
+                updateVoiceTriggerUI('ready');
+            }
         } catch (err) {
-            console.warn('[VoiceTrigger] Background preload skipped or failed (will retry on mic tap):', err);
+            console.warn('[VoiceTrigger] Background preload failed:', err);
+            voiceError = true;
+            pendingVoiceStart = false;
+            voicePreloadStarted = false;
+            updateVoiceTriggerUI('error');
         }
     }
 
-    // Trigger non-blocking background preload on page load, keeping button clean and ready
-    updateVoiceTriggerUI('off');
-    preloadVoiceModel();
+    // Trigger non-blocking background preload on idle / next tick
+    updateVoiceTriggerUI('loading');
+    if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(() => preloadVoiceModel(), { timeout: 1000 });
+    } else {
+        setTimeout(() => preloadVoiceModel(), 0);
+    }
 
     // =========================================================================
     // GEOLOCATION UTILITIES
@@ -1512,6 +1613,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btnCloseContactModal) btnCloseContactModal.classList.remove('hidden');
 
         // User Refinement 2: Return cleanly to Home Dashboard (#screen-dashboard)
+        requestMicrophonePermissionOnGesture();
         showDashboardScreen();
     }
 
@@ -1519,6 +1621,9 @@ document.addEventListener('DOMContentLoaded', () => {
         saveUserProfile(tempProfile);
         localStorage.setItem(ONBOARDED_KEY, 'true');
         closeModal(modalContactSuccess);
+
+        // Request microphone permission during onboarding user gesture so voice trigger can auto-arm later
+        requestMicrophonePermissionOnGesture();
 
         // Requirement R5: Transition to #modal-telegram-activation
         openModal(modalTelegramActivation);
@@ -2678,10 +2783,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnReset) {
         btnReset.addEventListener('click', () => {
             stopSiren();
-            if (voiceStartTimer) {
-                clearTimeout(voiceStartTimer);
-                voiceStartTimer = null;
-            }
+            voiceOn = false;
+            pendingVoiceStart = false;
             if (typeof VoiceTrigger !== 'undefined' && typeof VoiceTrigger.stop === 'function') {
                 try {
                     VoiceTrigger.stop();
@@ -2689,8 +2792,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     console.warn('VoiceTrigger stop notice on reset:', e);
                 }
             }
-            voiceOn = false;
-            updateVoiceTriggerUI('off');
+            const readyNow = typeof VoiceTrigger !== 'undefined' && typeof VoiceTrigger.isReady === 'function' && VoiceTrigger.isReady();
+            updateVoiceTriggerUI(readyNow ? 'ready' : (voiceError ? 'error' : 'loading'));
             currentMode = 'daily';
             chatInitialized = false;
             currentLocation = null;
@@ -2897,3 +3000,15 @@ document.addEventListener('DOMContentLoaded', () => {
         showDashboardScreen();
     }
 });
+
+if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/service-worker.js')
+            .then((reg) => {
+                console.log('[SW] Registered with scope:', reg.scope);
+            })
+            .catch((err) => {
+                console.error('[SW] Registration failed:', err);
+            });
+    });
+}
