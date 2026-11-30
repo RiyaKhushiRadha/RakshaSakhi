@@ -4,13 +4,13 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================================
     const PROFILE_KEY = 'rakshasakhi_user_profile';
     const ONBOARDED_KEY = 'rakshasakhi_onboarded';
+    const AVATAR_KEY = 'rakshasakhi_user_avatar';
 
     const DEFAULT_PROFILE = {
         name: 'Priya Sharma',
         dob: '1998-08-14',
         blood_group: 'O+',
-        area: 'Rajouri Garden, New Delhi',
-        phone: '+91 90123 45678'
+        area: 'Rajouri Garden, New Delhi'
     };
 
     const DEVANAGARI_NAME_MAP = {
@@ -242,6 +242,9 @@ document.addEventListener('DOMContentLoaded', () => {
             const raw = localStorage.getItem(PROFILE_KEY);
             if (raw) {
                 const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object' && 'phone' in parsed) {
+                    delete parsed.phone;
+                }
                 return { ...DEFAULT_PROFILE, ...parsed };
             }
         } catch (e) {
@@ -252,7 +255,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function saveUserProfile(profile) {
         try {
-            localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
+            const cleanProfile = { ...(profile || {}) };
+            if ('phone' in cleanProfile) {
+                delete cleanProfile.phone;
+            }
+            localStorage.setItem(PROFILE_KEY, JSON.stringify(cleanProfile));
         } catch (e) {
             console.error('Error saving profile to localStorage:', e);
         }
@@ -398,8 +405,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const valProfileDob = document.getElementById('val-profile-dob');
     const valProfileBlood = document.getElementById('val-profile-blood');
     const valProfileArea = document.getElementById('val-profile-area');
-    const valProfilePhone = document.getElementById('val-profile-phone');
     const btnChangeAvatar = document.getElementById('btn-change-avatar');
+    const avatarFileInput = document.getElementById('avatar-file-input');
+    const profileAvatarTrigger = document.getElementById('profile-avatar-trigger');
 
     // Milestone 3: Contact Form Modal Elements
     const modalContactForm = document.getElementById('modal-contact-form');
@@ -425,9 +433,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const editFieldLabel = document.getElementById('edit-field-label');
     const editFieldInputContainer = document.getElementById('edit-field-input-container');
     const modalFieldEditTitle = document.getElementById('modal-field-edit-title');
-
-    // Profile Modal phone input
-    const profilePhoneInput = document.getElementById('profile-phone');
 
     // Sakhi Multi-Language Chat Screen Elements
     const btnBackChat = document.getElementById('btn-back-chat');
@@ -714,13 +719,60 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // Trigger non-blocking background preload on idle / next tick
+    // Trigger immediate non-blocking background voice preload on load
     updateVoiceTriggerUI('loading');
-    if (typeof window.requestIdleCallback === 'function') {
-        window.requestIdleCallback(() => preloadVoiceModel(), { timeout: 1000 });
-    } else {
-        setTimeout(() => preloadVoiceModel(), 0);
+    preloadVoiceModel().catch((err) => {
+        console.warn('[VoiceTrigger] Immediate preload notice:', err);
+    });
+
+    // =========================================================================
+    // SMART BACKGROUND SERVER WAKE-UP PING (/api/health)
+    // =========================================================================
+    const HEALTH_PING_TIMEOUT_MS = 5500;
+    const HEALTH_PING_INTERVAL_MS = 10 * 60 * 1000;
+    const HEALTH_PING_MIN_GAP_MS = 60 * 1000;
+    let isPingingHealth = false;
+    let lastHealthPingAt = 0;
+
+    async function pingBackendHealth({ force = false } = {}) {
+        const now = Date.now();
+        if (isPingingHealth) return;
+        if (!force && now - lastHealthPingAt < HEALTH_PING_MIN_GAP_MS) return;
+
+        isPingingHealth = true;
+        lastHealthPingAt = now;
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timeoutId = controller
+            ? setTimeout(() => {
+                try { controller.abort(); } catch (_) { }
+            }, HEALTH_PING_TIMEOUT_MS)
+            : null;
+
+        try {
+            await fetch('/api/health', {
+                method: 'GET',
+                cache: 'no-store',
+                signal: controller ? controller.signal : undefined
+            });
+        } catch (_) {
+            // Silent & non-blocking: never surface ping errors/timeouts in the UI
+        } finally {
+            if (timeoutId) clearTimeout(timeoutId);
+            isPingingHealth = false;
+        }
     }
+
+    setTimeout(() => pingBackendHealth({ force: true }), 1500);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+            pingBackendHealth();
+        }
+    });
+    setInterval(() => {
+        if (document.visibilityState === 'visible') {
+            pingBackendHealth();
+        }
+    }, HEALTH_PING_INTERVAL_MS);
 
     // =========================================================================
     // GEOLOCATION UTILITIES
@@ -759,8 +811,75 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // =========================================================================
-    // SCREEN NAVIGATION ROUTER
+    // TOAST NOTIFICATION & HISTORY API NAVIGATION ROUTER
     // =========================================================================
+    let toastTimer = null;
+    function showToast(message, durationMs = 3000) {
+        if (!message) return;
+        let toastEl = document.getElementById('raksha-toast');
+        if (!toastEl) {
+            toastEl = document.createElement('div');
+            toastEl.id = 'raksha-toast';
+            toastEl.className = 'raksha-toast';
+            toastEl.setAttribute('role', 'status');
+            toastEl.setAttribute('aria-live', 'polite');
+            document.body.appendChild(toastEl);
+        }
+        toastEl.textContent = message;
+        toastEl.classList.add('visible');
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+            toastEl.classList.remove('visible');
+        }, durationMs);
+    }
+
+    let currentViewId = 'screen-welcome';
+    let currentOnboardingStep = null;
+    let appHistoryDepth = 0;
+    let isHandlingPopstate = false;
+    let sosHoldCancelCallback = null;
+
+    function buildHistoryUrl() {
+        return window.location.pathname + window.location.search + window.location.hash;
+    }
+
+    function syncHistory(viewId, { skipHistory = false, replaceHistory = false, step = null, modalId = null } = {}) {
+        currentViewId = viewId;
+        currentOnboardingStep = step;
+
+        if (skipHistory || isHandlingPopstate || !window.history) return;
+
+        const nextState = { view: viewId };
+        if (step !== null && step !== undefined) nextState.step = step;
+        if (modalId) nextState.modal = modalId;
+
+        const cur = window.history.state || {};
+        if (replaceHistory) {
+            appHistoryDepth = 0;
+            window.history.replaceState(nextState, '', buildHistoryUrl());
+            return;
+        }
+
+        const isSame =
+            cur.view === nextState.view &&
+            (cur.step ?? null) === (nextState.step ?? null) &&
+            (cur.modal ?? null) === (nextState.modal ?? null);
+        if (isSame) return;
+
+        appHistoryDepth += 1;
+        window.history.pushState(nextState, '', buildHistoryUrl());
+    }
+
+    function navigateBack(fallbackFn) {
+        if (appHistoryDepth > 0 && window.history && typeof window.history.back === 'function') {
+            window.history.back();
+            return;
+        }
+        if (typeof fallbackFn === 'function') {
+            fallbackFn({ replaceHistory: true });
+        }
+    }
+
     function hideAllPrimaryViews() {
         if (screenWelcome) {
             screenWelcome.classList.add('hidden');
@@ -800,45 +919,49 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    function showWelcomeScreen() {
+    function showWelcomeScreen(navOpts = {}) {
         hideAllPrimaryViews();
         if (screenWelcome) {
             screenWelcome.classList.remove('hidden');
             screenWelcome.style.display = 'flex';
         }
+        syncHistory('screen-welcome', navOpts);
     }
 
-    function showDashboardScreen() {
+    function showDashboardScreen(navOpts = {}) {
         hideAllPrimaryViews();
         if (screenDashboard) {
             screenDashboard.classList.remove('hidden');
             screenDashboard.style.display = 'flex';
         }
+        syncHistory('screen-dashboard', navOpts);
         loadContacts();
         renderProfileCards();
     }
 
-    function showContactsScreen() {
+    function showContactsScreen(navOpts = {}) {
         hideAllPrimaryViews();
         if (screenContacts) {
             screenContacts.classList.remove('hidden');
             screenContacts.style.display = 'flex';
         }
+        syncHistory('screen-contacts', navOpts);
         loadContacts();
     }
 
-    function showProfileScreen() {
+    function showProfileScreen(navOpts = {}) {
         hideAllPrimaryViews();
         if (screenProfile) {
             screenProfile.classList.remove('hidden');
             screenProfile.style.display = 'flex';
         }
+        syncHistory('screen-profile', navOpts);
         renderProfileCards();
     }
 
-    function showChatScreen(mode = 'daily') {
+    function showChatScreen(mode = 'daily', navOpts = {}) {
         if (mode === 'emergency') {
-            showSosChatScreen();
+            showSosChatScreen(navOpts);
             return;
         }
         currentMode = 'daily';
@@ -847,56 +970,59 @@ document.addEventListener('DOMContentLoaded', () => {
             screenChat.classList.remove('hidden');
             screenChat.style.display = 'flex';
         }
+        syncHistory('screen-chat', navOpts);
         if (!selectedSakhiLang) {
             switchSakhiLanguagePrompt();
         }
     }
 
-    function showSosChatScreen() {
+    function showSosChatScreen(navOpts = {}) {
         currentMode = 'emergency';
         hideAllPrimaryViews();
         if (screenSosChat) {
             screenSosChat.classList.remove('hidden');
             screenSosChat.style.display = 'flex';
         }
+        syncHistory('screen-sos-chat', navOpts);
         getUserLocation().catch(() => { });
     }
 
-    function showStatusScreen() {
+    function showStatusScreen(navOpts = {}) {
         hideAllPrimaryViews();
         if (screenStatus) {
             screenStatus.classList.remove('hidden');
             screenStatus.style.display = 'flex';
         }
+        syncHistory('screen-status', navOpts);
         fetchLiveAlertStatus();
     }
 
-    function navigateTo(screenId) {
+    function navigateTo(screenId, navOpts = {}) {
         switch (screenId) {
             case 'screen-welcome':
-                showWelcomeScreen();
+                showWelcomeScreen(navOpts);
                 break;
             case 'screen-dashboard':
-                showDashboardScreen();
+                showDashboardScreen(navOpts);
                 break;
             case 'screen-contacts':
-                showContactsScreen();
+                showContactsScreen(navOpts);
                 break;
             case 'screen-profile':
-                showProfileScreen();
+                showProfileScreen(navOpts);
                 break;
             case 'screen-chat':
-                showChatScreen('daily');
+                showChatScreen('daily', navOpts);
                 break;
             case 'screen-sos-chat':
-                showSosChatScreen();
+                showSosChatScreen(navOpts);
                 break;
             case 'screen-status':
-                showStatusScreen();
+                showStatusScreen(navOpts);
                 break;
             default:
                 console.warn('Unknown screen ID in navigateTo:', screenId);
-                showDashboardScreen();
+                showDashboardScreen(navOpts);
         }
     }
     window.navigateTo = navigateTo;
@@ -904,7 +1030,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================================
     // ONBOARDING WIZARD NAVIGATION & VALIDATION
     // =========================================================================
-    function showWizardStep(stepNum) {
+    function showWizardStep(stepNum, navOpts = {}) {
         hideAllPrimaryViews();
         if (onboardingWizard) {
             onboardingWizard.classList.remove('hidden');
@@ -914,6 +1040,7 @@ document.addEventListener('DOMContentLoaded', () => {
             wizardContainer.classList.remove('hidden');
             wizardContainer.style.display = 'flex';
         }
+        syncHistory('onboarding', { ...navOpts, step: stepNum });
 
         const stepMap = {
             1: wizardStep1,
@@ -1037,7 +1164,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (btnStep1Back) {
-        btnStep1Back.addEventListener('click', showWelcomeScreen);
+        btnStep1Back.addEventListener('click', () => navigateBack(showWelcomeScreen));
     }
 
     if (btnStep1Next) {
@@ -1152,7 +1279,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (btnStep2Back) {
-        btnStep2Back.addEventListener('click', () => showWizardStep(1));
+        btnStep2Back.addEventListener('click', () => navigateBack((opts) => showWizardStep(1, opts)));
     }
 
     if (btnStep2Next) {
@@ -1229,7 +1356,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (btnStep3Back) {
-        btnStep3Back.addEventListener('click', () => showWizardStep(2));
+        btnStep3Back.addEventListener('click', () => navigateBack((opts) => showWizardStep(2, opts)));
     }
 
     if (btnStep3Next) {
@@ -1308,7 +1435,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (btnStep4Back) {
-        btnStep4Back.addEventListener('click', () => showWizardStep(3));
+        btnStep4Back.addEventListener('click', () => navigateBack((opts) => showWizardStep(3, opts)));
     }
 
     if (btnStep4Next) {
@@ -1447,7 +1574,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (btnStep5Back) {
-        btnStep5Back.addEventListener('click', () => showWizardStep(4));
+        btnStep5Back.addEventListener('click', () => navigateBack((opts) => showWizardStep(4, opts)));
     }
 
     // Step 5 Submission & Loop Trigger
@@ -1502,12 +1629,44 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================================
     // MODAL HELPERS & TELEGRAM GUIDE (R5)
     // =========================================================================
-    function openModal(modalEl) {
-        if (modalEl) modalEl.classList.remove('hidden');
+    function openModal(modalEl, { skipHistory = false } = {}) {
+        if (!modalEl) return;
+        const wasHidden = modalEl.classList.contains('hidden');
+        modalEl.classList.remove('hidden');
+        if (wasHidden && !skipHistory && modalEl.id) {
+            syncHistory(currentViewId, { step: currentOnboardingStep, modalId: modalEl.id });
+        }
     }
 
-    function closeModal(modalEl) {
-        if (modalEl) modalEl.classList.add('hidden');
+    function closeModal(modalEl, { skipHistory = false } = {}) {
+        if (!modalEl) return;
+        const wasOpen = !modalEl.classList.contains('hidden');
+        modalEl.classList.add('hidden');
+        if (
+            wasOpen &&
+            !skipHistory &&
+            !isHandlingPopstate &&
+            window.history &&
+            window.history.state &&
+            window.history.state.modal === modalEl.id &&
+            appHistoryDepth > 0
+        ) {
+            window.history.back();
+        }
+    }
+
+    function getTopOpenModal() {
+        const modalStack = [
+            modalFieldEdit,
+            modalTelegramGuide,
+            modalContactForm,
+            modalContactSuccess,
+            modalTelegramActivation,
+            contactsModal,
+            userProfileModal,
+            infoModal
+        ];
+        return modalStack.find((m) => m && !m.classList.contains('hidden')) || null;
     }
 
     // Telegram Guide (Helper Modal: @userinfobot)
@@ -1598,11 +1757,11 @@ document.addEventListener('DOMContentLoaded', () => {
         saveUserProfile(tempProfile);
         localStorage.setItem(ONBOARDED_KEY, 'true');
 
-        // Close any modals
-        closeModal(modalContactSuccess);
-        closeModal(modalContactForm);
-        closeModal(modalTelegramGuide);
-        closeModal(modalTelegramActivation);
+        // Close any modals without triggering nested history.back()
+        closeModal(modalContactSuccess, { skipHistory: true });
+        closeModal(modalContactForm, { skipHistory: true });
+        closeModal(modalTelegramGuide, { skipHistory: true });
+        closeModal(modalTelegramActivation, { skipHistory: true });
 
         // Reset loop header UI state
         if (btnStep5Back) btnStep5Back.classList.remove('hidden');
@@ -1612,9 +1771,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btnModalLoopSkip) btnModalLoopSkip.classList.add('hidden');
         if (btnCloseContactModal) btnCloseContactModal.classList.remove('hidden');
 
-        // User Refinement 2: Return cleanly to Home Dashboard (#screen-dashboard)
+        // User Refinement 2: Return cleanly to Home Dashboard (#screen-dashboard) and replace history so back does not reopen onboarding
         requestMicrophonePermissionOnGesture();
-        showDashboardScreen();
+        showDashboardScreen({ replaceHistory: true });
     }
 
     function handleLoopFinish() {
@@ -1656,15 +1815,15 @@ document.addEventListener('DOMContentLoaded', () => {
     // Telegram Activation Modal Handlers (R5)
     if (btnCloseTelegramActivation) {
         btnCloseTelegramActivation.addEventListener('click', () => {
-            closeModal(modalTelegramActivation);
-            showDashboardScreen();
+            closeModal(modalTelegramActivation, { skipHistory: true });
+            showDashboardScreen({ replaceHistory: true });
         });
     }
 
     if (btnTgActivationSkip) {
         btnTgActivationSkip.addEventListener('click', () => {
-            closeModal(modalTelegramActivation);
-            showDashboardScreen();
+            closeModal(modalTelegramActivation, { skipHistory: true });
+            showDashboardScreen({ replaceHistory: true });
         });
     }
 
@@ -2030,7 +2189,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (btnContactsBack) {
-        btnContactsBack.addEventListener('click', showDashboardScreen);
+        btnContactsBack.addEventListener('click', () => navigateBack(showDashboardScreen));
     }
 
     if (btnCloseContacts) {
@@ -2081,11 +2240,86 @@ document.addEventListener('DOMContentLoaded', () => {
             valProfileArea.innerText = bilingualArea.fieldVal;
         }
 
-        if (valProfilePhone) {
-            valProfilePhone.innerText = (profile.phone && profile.phone.trim())
-                ? profile.phone.trim()
-                : '+91 90123 45678';
+        renderProfileAvatar();
+    }
+
+    function renderProfileAvatar() {
+        const wrap = profileAvatarTrigger || document.querySelector('#screen-profile .profile-photo-img-wrap');
+        if (!wrap) return;
+        let savedAvatar = null;
+        try {
+            savedAvatar = localStorage.getItem(AVATAR_KEY);
+        } catch (e) {
+            console.warn('Unable to read saved avatar from localStorage:', e);
         }
+
+        if (savedAvatar && savedAvatar.startsWith('data:image/')) {
+            const img = document.createElement('img');
+            img.src = savedAvatar;
+            img.alt = 'Profile Avatar';
+            img.className = 'profile-avatar-img';
+            wrap.innerHTML = '';
+            wrap.appendChild(img);
+        } else {
+            wrap.innerHTML = '<span class="avatar-woman-silhouette" aria-label="Profile Avatar">👩🏻</span>';
+        }
+    }
+
+    function compressAndSaveAvatar(file) {
+        if (!file || !file.type || !file.type.startsWith('image/')) {
+            showToast('Please select a valid image file. / कृपया एक मान्य फ़ोटो चुनें।');
+            return;
+        }
+
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+            const img = new Image();
+            img.onload = () => {
+                try {
+                    const MAX_SIZE = 256;
+                    let targetW = img.width;
+                    let targetH = img.height;
+                    if (targetW > targetH && targetW > MAX_SIZE) {
+                        targetH = Math.round((targetH * MAX_SIZE) / targetW);
+                        targetW = MAX_SIZE;
+                    } else if (targetH >= targetW && targetH > MAX_SIZE) {
+                        targetW = Math.round((targetW * MAX_SIZE) / targetH);
+                        targetH = MAX_SIZE;
+                    }
+
+                    const canvas = document.createElement('canvas');
+                    canvas.width = Math.max(1, targetW);
+                    canvas.height = Math.max(1, targetH);
+                    const ctx = canvas.getContext('2d');
+                    if (!ctx) {
+                        showToast('Could not process image. / फ़ोटो प्रोसेस नहीं हो सकी।');
+                        return;
+                    }
+                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                    const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+
+                    try {
+                        localStorage.setItem(AVATAR_KEY, dataUrl);
+                        renderProfileAvatar();
+                        showToast('📷 Profile photo updated / प्रोफ़ाइल फ़ोटो अपडेट की गई');
+                    } catch (storageErr) {
+                        console.warn('Avatar localStorage quota error:', storageErr);
+                        showToast('Storage full: could not save photo locally. / स्टोरेज भरा हुआ है।');
+                    }
+                } catch (err) {
+                    console.warn('Avatar canvas compression error:', err);
+                    showToast('Could not process selected photo. / फ़ोटो प्रोसेस नहीं हो सकी।');
+                }
+            };
+            img.onerror = () => {
+                showToast('Could not load selected photo. / फ़ोटो लोड नहीं हो सकी।');
+            };
+            img.src = ev.target.result;
+        };
+        reader.onerror = () => {
+            showToast('Could not read selected file. / फ़ाइल पढ़ी नहीं जा सकी।');
+        };
+        reader.readAsDataURL(file);
     }
 
     function openSingleFieldEdit(fieldKey) {
@@ -2236,9 +2470,34 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    function triggerAvatarPicker(e) {
+        if (e) e.stopPropagation();
+        if (avatarFileInput) {
+            avatarFileInput.click();
+        }
+    }
+
     if (btnChangeAvatar) {
-        btnChangeAvatar.addEventListener('click', () => {
-            alert('📷 Profile avatar picture updated. / प्रोफ़ाइल फ़ोटो अपडेट की गई।');
+        btnChangeAvatar.addEventListener('click', triggerAvatarPicker);
+    }
+
+    if (profileAvatarTrigger) {
+        profileAvatarTrigger.addEventListener('click', triggerAvatarPicker);
+        profileAvatarTrigger.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                triggerAvatarPicker(e);
+            }
+        });
+    }
+
+    if (avatarFileInput) {
+        avatarFileInput.addEventListener('change', () => {
+            const file = avatarFileInput.files && avatarFileInput.files[0];
+            if (file) {
+                compressAndSaveAvatar(file);
+            }
+            avatarFileInput.value = '';
         });
     }
 
@@ -2267,7 +2526,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (btnProfileBack) {
-        btnProfileBack.addEventListener('click', showDashboardScreen);
+        btnProfileBack.addEventListener('click', () => navigateBack(showDashboardScreen));
     }
 
     if (btnCloseProfile) {
@@ -2463,18 +2722,28 @@ document.addEventListener('DOMContentLoaded', () => {
                 clearTimeout(sosHoldTimeout);
                 sosHoldTimeout = null;
             }
+            sosHoldCancelCallback = null;
+        }
+
+        function startSosHoldWithPopstateHook(e) {
+            startSosHold(e);
+            if (isHolding) {
+                sosHoldCancelCallback = () => {
+                    cancelSosHold();
+                };
+            }
         }
 
         // Desktop mouse press-and-hold
         btnSOS.addEventListener('mousedown', (e) => {
-            if (e.button === 0) startSosHold(e);
+            if (e.button === 0) startSosHoldWithPopstateHook(e);
         });
         btnSOS.addEventListener('mouseup', cancelSosHold);
         btnSOS.addEventListener('mouseleave', cancelSosHold);
 
         // Mobile touch press-and-hold
         btnSOS.addEventListener('touchstart', (e) => {
-            startSosHold(e);
+            startSosHoldWithPopstateHook(e);
         }, { passive: true });
         btnSOS.addEventListener('touchend', cancelSosHold);
         btnSOS.addEventListener('touchcancel', cancelSosHold);
@@ -2760,9 +3029,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (btnChatInfo) {
         btnChatInfo.addEventListener('click', () => {
-            if (infoModal) {
-                infoModal.classList.remove('hidden');
-            }
+            openModal(infoModal);
         });
     }
 
@@ -2773,11 +3040,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (btnBackChat) {
-        btnBackChat.addEventListener('click', showDashboardScreen);
+        btnBackChat.addEventListener('click', () => navigateBack(showDashboardScreen));
     }
 
     if (btnStatusBack) {
-        btnStatusBack.addEventListener('click', showDashboardScreen);
+        btnStatusBack.addEventListener('click', () => navigateBack(showDashboardScreen));
     }
 
     if (btnReset) {
@@ -2797,13 +3064,19 @@ document.addEventListener('DOMContentLoaded', () => {
             currentMode = 'daily';
             chatInitialized = false;
             currentLocation = null;
+            try {
+                localStorage.removeItem(AVATAR_KEY);
+            } catch (e) {
+                console.warn('Avatar clear notice on reset:', e);
+            }
+            renderProfileAvatar();
             if (statusTime) statusTime.innerText = '--:--';
             if (statusLocation) statusLocation.innerText = 'Fetching...';
             if (statusTelegram) {
                 statusTelegram.innerText = 'Pending';
                 statusTelegram.className = 'metric-val pending';
             }
-            showDashboardScreen();
+            showDashboardScreen({ replaceHistory: true });
         });
     }
 
@@ -2935,7 +3208,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (btnSosChatBack) {
-        btnSosChatBack.addEventListener('click', showStatusScreen);
+        btnSosChatBack.addEventListener('click', () => navigateBack(showStatusScreen));
     }
 
     if (btnSendSosChat) {
@@ -2985,8 +3258,80 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // =========================================================================
-    // INITIALIZATION ENTRY POINT
+    // INITIALIZATION ENTRY POINT & HISTORY POPSTATE HANDLER
     // =========================================================================
+    window.addEventListener('popstate', (event) => {
+        isHandlingPopstate = true;
+        try {
+            if (appHistoryDepth > 0) {
+                appHistoryDepth -= 1;
+            }
+
+            // 1. If an SOS countdown overlay or active SOS hold is open, cancel it and notify
+            const sosCountdownOverlay = document.getElementById('sos-countdown-overlay');
+            const isCountdownVisible = sosCountdownOverlay && !sosCountdownOverlay.classList.contains('hidden');
+            if (isCountdownVisible || typeof sosHoldCancelCallback === 'function') {
+                if (typeof sosHoldCancelCallback === 'function') {
+                    sosHoldCancelCallback();
+                }
+                if (sosCountdownOverlay) {
+                    sosCountdownOverlay.classList.add('hidden');
+                }
+                showToast('SOS cancelled / एसओएस रद्द किया गया');
+                if (window.history && currentViewId) {
+                    window.history.pushState(
+                        {
+                            view: currentViewId,
+                            ...(currentOnboardingStep !== null ? { step: currentOnboardingStep } : {})
+                        },
+                        '',
+                        buildHistoryUrl()
+                    );
+                    appHistoryDepth += 1;
+                }
+                return;
+            }
+
+            // 2. If any modal/popup is open, dismiss the topmost overlay first before changing screens
+            const openModalEl = getTopOpenModal();
+            if (openModalEl) {
+                closeModal(openModalEl, { skipHistory: true });
+                return;
+            }
+
+            // 3. Otherwise sync view with event.state (without cancelling active SOS on screen-status)
+            const state = event.state;
+            const onboardedNow = localStorage.getItem(ONBOARDED_KEY);
+
+            if (!state || !state.view) {
+                if (onboardedNow) {
+                    showDashboardScreen({ skipHistory: true });
+                } else {
+                    showWelcomeScreen({ skipHistory: true });
+                }
+                return;
+            }
+
+            if (state.view === 'onboarding') {
+                if (onboardedNow) {
+                    showDashboardScreen({ replaceHistory: true });
+                } else {
+                    showWizardStep(state.step || 1, { skipHistory: true });
+                }
+                return;
+            }
+
+            if (state.view === 'screen-welcome' && onboardedNow) {
+                showDashboardScreen({ replaceHistory: true });
+                return;
+            }
+
+            navigateTo(state.view, { skipHistory: true });
+        } finally {
+            isHandlingPopstate = false;
+        }
+    });
+
     const isOnboarded = localStorage.getItem(ONBOARDED_KEY);
     if (btnWelcomeStart) {
         btnWelcomeStart.addEventListener('click', () => {
@@ -2995,9 +3340,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (!isOnboarded) {
-        showWelcomeScreen();
+        showWelcomeScreen({ replaceHistory: true });
     } else {
-        showDashboardScreen();
+        showDashboardScreen({ replaceHistory: true });
     }
 });
 

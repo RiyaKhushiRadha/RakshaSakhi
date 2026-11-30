@@ -864,12 +864,15 @@
 
             <div class="profile-avatar-center-wrap">
                 <div class="profile-photo-circle">
-                    <div class="profile-photo-img-wrap">
+                    <div class="profile-photo-img-wrap" id="profile-avatar-trigger" role="button" tabindex="0"
+                        aria-label="Upload or change profile photo">
                         <span class="avatar-woman-silhouette" aria-label="Priya Sharma Avatar">👩🏻</span>
                     </div>
                     <button type="button" id="btn-change-avatar" class="avatar-camera-badge"
                         aria-label="Change photo">📷</button>
                 </div>
+                <input type="file" id="avatar-file-input" accept="image/*" class="hidden"
+                    aria-label="Choose profile photo from gallery or camera">
                 <h3 id="display-profile-name" class="profile-name-heading">Priya Sharma (प्रिया शर्मा)</h3>
             </div>
 
@@ -913,16 +916,6 @@
                     </div>
                     <button type="button" class="btn-field-edit" data-field="area"
                         aria-label="Edit Local Area">✏️</button>
-                </div>
-
-                <!-- Field 5: Phone Number -->
-                <div class="field-card-item" data-field="phone">
-                    <div class="field-card-info">
-                        <span class="field-card-label">Phone Number / फ़ोन नंबर</span>
-                        <span class="field-card-value" id="val-profile-phone">+91 90123 45678</span>
-                    </div>
-                    <button type="button" class="btn-field-edit" data-field="phone"
-                        aria-label="Edit Phone Number">✏️</button>
                 </div>
             </div>
         </section>
