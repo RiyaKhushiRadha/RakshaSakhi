@@ -1,0 +1,10 @@
+{
+  "tfjsSpeechCommandsVersion": "0.5.4",
+  "modelName": "rakshasakhi-help",
+  "timeStamp": "2026-12-01T18:56:41.213Z",
+  "wordLabels": [
+    "_background_noise_",
+    "help",
+    "unknown"
+  ]
+}
