@@ -1311,6 +1311,22 @@
         </div>
 
         <!-- ========================================================== -->
+        <!-- VOICE SOS COUNTDOWN OVERLAY (5s CANCELLABLE SAFETY TIMER)  -->
+        <!-- ========================================================== -->
+        <div id="sos-countdown-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true"
+            aria-labelledby="sos-countdown-title">
+            <div class="glass-modal-card sos-countdown-card text-center">
+                <div class="sos-countdown-number" id="sos-countdown-seconds">5</div>
+                <h3 id="sos-countdown-title" class="loop-title">Voice SOS Triggered<br><span class="title-hindi">आवाज़ से एसओएस सक्रिय</span></h3>
+                <p class="loop-subtitle">Sending emergency alert in <span id="sos-countdown-inline">5</span>s…<br><span
+                        class="desc-hindi">आपातकालीन अलर्ट भेजा जा रहा है…</span></p>
+                <button type="button" id="btn-cancel-sos-countdown" class="btn-primary-pill w-100">
+                    <span>I'm safe / Cancel • मैं सुरक्षित हूँ / रद्द करें</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- ========================================================== -->
         <!-- ADD / EDIT EMERGENCY CONTACT MODAL FORM (contact_page.png) -->
         <!-- ========================================================== -->
         <div id="modal-contact-form" class="modal-overlay hidden" role="dialog" aria-modal="true"

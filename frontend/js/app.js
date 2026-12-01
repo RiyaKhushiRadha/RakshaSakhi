@@ -533,10 +533,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const voiceMicIcon = document.getElementById('voice-mic-icon');
     const voiceStatusText = document.getElementById('voice-status-text');
     let voiceOn = false;
+    let voiceDesiredOn = false;
     let voiceTransitioning = false;
     let pendingVoiceStart = false;
     let voiceError = false;
     let voicePreloadStarted = false;
+    let isVoiceSosCountdownActive = false;
 
     function updateVoiceTriggerUI(state) {
         if (!voiceTriggerBtn) return;
@@ -565,8 +567,8 @@ document.addEventListener('DOMContentLoaded', () => {
             voiceTriggerBtn.classList.add('inactive', 'ready');
             voiceTriggerBtn.setAttribute('aria-pressed', 'false');
             voiceTriggerBtn.setAttribute('aria-busy', 'false');
-            voiceTriggerBtn.setAttribute('title', 'Voice Trigger Ready - Tap to arm listening');
-            if (voiceStatusText) voiceStatusText.innerHTML = 'Ready';
+            voiceTriggerBtn.setAttribute('title', 'Voice Trigger Ready - Tap to enable listening');
+            if (voiceStatusText) voiceStatusText.innerHTML = 'Tap to<br>enable';
         } else if (state === 'error') {
             voiceTriggerBtn.classList.remove('inactive', 'active', 'listening', 'loading', 'ready');
             voiceTriggerBtn.classList.add('error');
@@ -613,7 +615,34 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    let gestureArmAttached = false;
+    function detachVoiceFirstGesture() {
+        if (!gestureArmAttached) return;
+        gestureArmAttached = false;
+        document.removeEventListener('pointerdown', onFirstVoiceGesture, true);
+        document.removeEventListener('touchstart', onFirstVoiceGesture, true);
+    }
+
+    function onFirstVoiceGesture() {
+        detachVoiceFirstGesture();
+        if (!isOnboardingComplete() || !voiceDesiredOn) return;
+        if (typeof VoiceTrigger !== 'undefined' && typeof VoiceTrigger.isListening === 'function' && VoiceTrigger.isListening()) {
+            return;
+        }
+        startVoiceListening({ silentGestureBlock: true });
+    }
+
+    function armVoiceOnFirstGesture() {
+        if (!isOnboardingComplete() || gestureArmAttached) return;
+        gestureArmAttached = true;
+        document.addEventListener('pointerdown', onFirstVoiceGesture, true);
+        document.addEventListener('touchstart', onFirstVoiceGesture, true);
+    }
+
     async function startVoiceListening({ silentGestureBlock = false } = {}) {
+        if (!isOnboardingComplete()) {
+            return;
+        }
         try {
             await VoiceTrigger.start({
                 onStatus: () => {
@@ -624,49 +653,86 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 },
                 onTrigger: () => {
+                    if (!isOnboardingComplete()) {
+                        return;
+                    }
                     if (!voiceOn || (typeof VoiceTrigger.isListening === 'function' && !VoiceTrigger.isListening())) {
                         console.log('⚠️ Voice trigger ignored because Audio Alert is OFF');
                         return;
                     }
-                    console.log('🚨 VOICE KEYWORD "HELP" DETECTED - EXECUTING IMMEDIATE SOS ALERT');
+                    console.log('🚨 VOICE KEYWORD "HELP" DETECTED - STARTING 5s COUNTDOWN');
                     const now = new Date();
                     triggerTimestamp = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
                     if (statusTime) statusTime.innerText = triggerTimestamp;
                     currentMode = 'emergency';
                     triggerSource = 'voice';
-                    if (btnSOS) {
-                        btnSOS.classList.add('triggered');
-                        setTimeout(() => btnSOS.classList.remove('triggered'), 1000);
-                    }
-                    // Immediate execution of emergency SOS alert pipeline with zero delay
-                    executeEmergencySos();
+                    startVoiceSosCountdown();
                 }
             });
 
             if (typeof VoiceTrigger !== 'undefined' && typeof VoiceTrigger.isListening === 'function' && VoiceTrigger.isListening()) {
                 voiceOn = true;
+                voiceDesiredOn = true;
                 voiceError = false;
+                detachVoiceFirstGesture();
                 updateVoiceTriggerUI('listening');
             } else {
                 voiceOn = false;
                 updateVoiceTriggerUI(VoiceTrigger.isReady() ? 'ready' : 'off');
+                if (silentGestureBlock && isOnboardingComplete()) {
+                    armVoiceOnFirstGesture();
+                }
             }
         } catch (err) {
             if (typeof VoiceTrigger !== 'undefined' && typeof VoiceTrigger.isListening === 'function' && VoiceTrigger.isListening()) {
                 voiceOn = true;
+                voiceDesiredOn = true;
                 voiceError = false;
+                detachVoiceFirstGesture();
                 updateVoiceTriggerUI('listening');
                 return;
             }
+            console.error('[VoiceTrigger] startVoiceListening failed:', err);
             voiceOn = false;
             if (silentGestureBlock) {
-                // Normal browser autoplay/AudioContext block without user gesture; stay Ready with no error
+                // Normal browser autoplay/AudioContext block without user gesture; stay Tap-to-enable with no error popup
                 updateVoiceTriggerUI(typeof VoiceTrigger !== 'undefined' && VoiceTrigger.isReady() ? 'ready' : 'off');
+                if (isOnboardingComplete()) {
+                    armVoiceOnFirstGesture();
+                }
                 return;
             }
-            console.warn('Voice trigger start notice:', err);
             voiceError = true;
             updateVoiceTriggerUI('error');
+        }
+    }
+
+    async function restartVoiceListenerIfNeeded() {
+        if (!isOnboardingComplete() || !voiceDesiredOn || voiceTransitioning || isVoiceSosCountdownActive) return;
+        if (typeof VoiceTrigger === 'undefined') return;
+        const readyNow = typeof VoiceTrigger.isReady === 'function' && VoiceTrigger.isReady();
+        if (!readyNow) return;
+        const listeningNow = typeof VoiceTrigger.isListening === 'function' && VoiceTrigger.isListening();
+        if (listeningNow) return;
+
+        voiceTransitioning = true;
+        try {
+            await startVoiceListening({ silentGestureBlock: true });
+        } catch (err) {
+            console.error('[VoiceTrigger] Listener restart failed:', err);
+        } finally {
+            voiceTransitioning = false;
+        }
+    }
+
+    function armVoiceListenerForDashboard() {
+        if (!isOnboardingComplete()) return;
+        voiceDesiredOn = true;
+        if (typeof VoiceTrigger !== 'undefined' && typeof VoiceTrigger.isReady === 'function' && VoiceTrigger.isReady()) {
+            startVoiceListening({ silentGestureBlock: true });
+        } else {
+            pendingVoiceStart = true;
+            armVoiceOnFirstGesture();
         }
     }
 
@@ -685,6 +751,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (isListeningNow) {
             voiceTransitioning = true;
             voiceOn = false;
+            voiceDesiredOn = false;
             pendingVoiceStart = false;
             updateVoiceTriggerUI(typeof VoiceTrigger.isReady === 'function' && VoiceTrigger.isReady() ? 'ready' : 'off');
             try {
@@ -715,6 +782,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         voiceTransitioning = true;
+        voiceDesiredOn = true;
         try {
             await startVoiceListening();
         } finally {
@@ -744,18 +812,23 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             console.log('[VoiceTrigger] Background voice model preload complete (ready for instant activation).');
 
-            if (pendingVoiceStart) {
+            if (!isOnboardingComplete()) {
+                // Never arm mic/listener during onboarding; keep model preloaded & UI ready
                 pendingVoiceStart = false;
-                await startVoiceListening();
+                updateVoiceTriggerUI('ready');
                 return;
             }
 
-            const micState = await getMicPermissionState();
-            if (micState === 'granted') {
+            if (pendingVoiceStart) {
+                pendingVoiceStart = false;
+                voiceDesiredOn = true;
                 await startVoiceListening({ silentGestureBlock: true });
-            } else {
-                updateVoiceTriggerUI('ready');
+                return;
             }
+
+            // Returning user: auto-arm as soon as model is ready
+            voiceDesiredOn = true;
+            await startVoiceListening({ silentGestureBlock: true });
         } catch (err) {
             console.warn('[VoiceTrigger] Background preload failed:', err);
             voiceError = true;
@@ -812,6 +885,9 @@ document.addEventListener('DOMContentLoaded', () => {
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
             pingBackendHealth();
+            if (isOnboardingComplete()) {
+                restartVoiceListenerIfNeeded();
+            }
         }
     });
     setInterval(() => {
@@ -889,9 +965,23 @@ document.addEventListener('DOMContentLoaded', () => {
         return window.location.pathname + window.location.search + window.location.hash;
     }
 
+    function stopVoiceIfListeningForOnboarding() {
+        voiceOn = false;
+        voiceDesiredOn = false;
+        pendingVoiceStart = false;
+        detachVoiceFirstGesture();
+        if (typeof VoiceTrigger !== 'undefined' && typeof VoiceTrigger.isListening === 'function' && VoiceTrigger.isListening()) {
+            VoiceTrigger.stop().catch((e) => console.warn('[VoiceTrigger] stop on onboarding notice:', e));
+            updateVoiceTriggerUI(typeof VoiceTrigger.isReady === 'function' && VoiceTrigger.isReady() ? 'ready' : 'off');
+        }
+    }
+
     function syncHistory(viewId, { skipHistory = false, replaceHistory = false, step = null, modalId = null } = {}) {
         currentViewId = viewId;
         currentOnboardingStep = step;
+        if (isOnboardingComplete() && viewId !== 'onboarding' && viewId !== 'screen-welcome') {
+            restartVoiceListenerIfNeeded();
+        }
 
         if (skipHistory || isHandlingPopstate || !window.history) return;
 
@@ -966,6 +1056,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function showWelcomeScreen(navOpts = {}) {
+        stopVoiceIfListeningForOnboarding();
         hideAllPrimaryViews();
         if (screenWelcome) {
             screenWelcome.classList.remove('hidden');
@@ -1083,6 +1174,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // ONBOARDING WIZARD NAVIGATION & VALIDATION
     // =========================================================================
     function showWizardStep(stepNum, navOpts = {}) {
+        stopVoiceIfListeningForOnboarding();
         hideAllPrimaryViews();
         if (onboardingWizard) {
             onboardingWizard.classList.remove('hidden');
@@ -1630,8 +1722,55 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Step 5 Submission & Loop Trigger
+    function normalizePhoneDigits(phone) {
+        return String(phone || '').replace(/\D/g, '');
+    }
+
+    async function isDuplicateContact(phone, telegramId, excludeId = null) {
+        if (!Array.isArray(cachedContacts) || cachedContacts.length === 0) {
+            try {
+                const res = await fetch('/api/contacts');
+                if (res.ok) {
+                    cachedContacts = await res.json();
+                }
+            } catch (_) { }
+        }
+        const normPhone = normalizePhoneDigits(phone);
+        const normTg = String(telegramId || '').trim();
+        return (cachedContacts || []).some((c) => {
+            if (excludeId && String(c.id) === String(excludeId)) return false;
+            const cPhone = normalizePhoneDigits(c.phone);
+            const cTg = String(c.telegram_chat_id || '').trim();
+            return normPhone.length > 0 && cPhone === normPhone && normTg.length > 0 && cTg === normTg;
+        });
+    }
+
+    function withButtonLock(btn, fn, loadingText = null) {
+        if (!btn) return fn;
+        return async (...args) => {
+            if (btn.disabled || btn.dataset.locked === 'true') return;
+            btn.dataset.locked = 'true';
+            const prevDisabled = btn.disabled;
+            const prevHtml = btn.innerHTML;
+            btn.disabled = true;
+            if (loadingText) {
+                btn.innerHTML = `<span>${loadingText}</span>`;
+            }
+            try {
+                return await fn(...args);
+            } finally {
+                setTimeout(() => {
+                    btn.dataset.locked = 'false';
+                    if (loadingText) btn.innerHTML = prevHtml;
+                    btn.disabled = prevDisabled;
+                }, 350);
+            }
+        };
+    }
+
     if (btnAddEmergencyContact) {
         btnAddEmergencyContact.addEventListener('click', async () => {
+            if (btnAddEmergencyContact.dataset.locked === 'true') return;
             const name = contactName.value.trim();
             const phone = contactPhone.value.trim();
             const telegram_chat_id = contactTelegram.value.trim();
@@ -1651,10 +1790,16 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
 
+            btnAddEmergencyContact.dataset.locked = 'true';
             btnAddEmergencyContact.disabled = true;
             btnAddEmergencyContact.innerHTML = '<span>Adding... / जोड़ा जा रहा है...</span>';
 
             try {
+                if (await isDuplicateContact(phone, telegram_chat_id)) {
+                    showToast('This contact already exists. / यह संपर्क पहले से मौजूद है।');
+                    return;
+                }
+
                 const response = await fetch('/api/contacts', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -1672,6 +1817,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 console.error('Error adding emergency contact:', error);
                 alert('Network error while adding contact. Please try again.');
             } finally {
+                btnAddEmergencyContact.dataset.locked = 'false';
                 btnAddEmergencyContact.innerHTML = '<span>+ Add Emergency Contact / + आपातकालीन संपर्क जोड़ें</span>';
                 validateStep5();
             }
@@ -1681,12 +1827,28 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================================
     // MODAL HELPERS & TELEGRAM GUIDE (R5)
     // =========================================================================
-    function openModal(modalEl, { skipHistory = false } = {}) {
+    function isOnboardingComplete() {
+        return localStorage.getItem(ONBOARDED_KEY) === 'true' && hasSavedRealProfile();
+    }
+
+    function openModal(modalEl, { skipHistory = false, replaceHistory = false } = {}) {
         if (!modalEl) return;
         const wasHidden = modalEl.classList.contains('hidden');
         modalEl.classList.remove('hidden');
-        if (wasHidden && !skipHistory && modalEl.id) {
-            syncHistory(currentViewId, { step: currentOnboardingStep, modalId: modalEl.id });
+        if (wasHidden && !skipHistory && isOnboardingComplete() && modalEl.id) {
+            if (replaceHistory && window.history) {
+                window.history.replaceState(
+                    {
+                        view: currentViewId,
+                        ...(currentOnboardingStep !== null ? { step: currentOnboardingStep } : {}),
+                        modal: modalEl.id
+                    },
+                    '',
+                    buildHistoryUrl()
+                );
+            } else {
+                syncHistory(currentViewId, { step: currentOnboardingStep, modalId: modalEl.id });
+            }
         }
     }
 
@@ -1697,6 +1859,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (
             wasOpen &&
             !skipHistory &&
+            isOnboardingComplete() &&
             !isHandlingPopstate &&
             window.history &&
             window.history.state &&
@@ -1753,130 +1916,161 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================================
     // INFINITE CONTACT LOOP MODAL & NAVIGATION (R3, R4, R5)
     // =========================================================================
-    function enterContactLoopMode() {
-        closeModal(modalContactSuccess);
-
-        // Reset Step 5 inputs
-        if (contactName) contactName.value = '';
-        if (contactPhone) contactPhone.value = '';
-        if (contactTelegram) contactTelegram.value = '';
-        if (contactRelationship) contactRelationship.value = 'Friend';
-        if (btnAddEmergencyContact) btnAddEmergencyContact.disabled = true;
-
-        // Reset Modal Contact inputs
-        if (modalContactId) modalContactId.value = '';
-        if (modalContactName) modalContactName.value = '';
-        if (modalContactPhone) modalContactPhone.value = '';
-        if (modalContactTelegram) modalContactTelegram.value = '';
-        if (modalContactRelationship) modalContactRelationship.value = 'Friend';
-
-        hideAllValidationErrors();
-
-        // Check if user is currently onboarding or in main dashboard
-        const isOnboarded = localStorage.getItem(ONBOARDED_KEY);
-        if (!isOnboarded) {
-            // In onboarding flow: show Step 5 in loop mode
-            if (btnStep5Back) btnStep5Back.classList.add('hidden');
-            const step5ProgressHeader = document.getElementById('step5-progress-header');
-            if (step5ProgressHeader) step5ProgressHeader.classList.add('hidden');
-            if (btnContactLoopSkip) btnContactLoopSkip.classList.remove('hidden');
-            showWizardStep(5);
-        } else {
-            // In post-onboarding flow: show modalContactForm in loop mode
-            if (modalContactFormTitle) {
-                modalContactFormTitle.innerHTML = 'Add Emergency Contact<br><span class="title-hindi">आपातकालीन संपर्क जोड़ें</span>';
-            }
-            if (btnModalContactSubmitText) {
-                btnModalContactSubmitText.innerHTML = '+ Add Emergency Contact<br><span class="btn-subtext-hindi">+ आपातकालीन संपर्क जोड़ें</span>';
-            }
-            if (btnModalLoopSkip) btnModalLoopSkip.classList.remove('hidden');
-            if (btnCloseContactModal) btnCloseContactModal.classList.add('hidden');
-            openModal(modalContactForm);
+    function persistOnboardingProfileIfNeeded() {
+        const existing = getUserProfile();
+        const profileToSave = (tempProfile && tempProfile.name && tempProfile.name.trim())
+            ? tempProfile
+            : existing;
+        if (profileToSave && profileToSave.name && profileToSave.name.trim()) {
+            saveUserProfile(profileToSave);
         }
+        try {
+            localStorage.setItem(ONBOARDED_KEY, 'true');
+        } catch (_) { }
     }
 
-    function handleLoopSkipToDashboard() {
-        // Discard any partially typed unsubmitted loop inputs
-        if (contactName) contactName.value = '';
-        if (contactPhone) contactPhone.value = '';
-        if (contactTelegram) contactTelegram.value = '';
-        if (modalContactName) modalContactName.value = '';
-        if (modalContactPhone) modalContactPhone.value = '';
-        if (modalContactTelegram) modalContactTelegram.value = '';
-        hideAllValidationErrors();
-
-        // Mark onboarding complete if skipped during onboarding loop
-        saveUserProfile(tempProfile);
-        localStorage.setItem(ONBOARDED_KEY, 'true');
-
-        // Close any modals without triggering nested history.back()
-        closeModal(modalContactSuccess, { skipHistory: true });
-        closeModal(modalContactForm, { skipHistory: true });
-        closeModal(modalTelegramGuide, { skipHistory: true });
-        closeModal(modalTelegramActivation, { skipHistory: true });
-
-        // Reset loop header UI state
+    function resetLoopHeaderUI() {
         if (btnStep5Back) btnStep5Back.classList.remove('hidden');
         const step5ProgressHeader = document.getElementById('step5-progress-header');
         if (step5ProgressHeader) step5ProgressHeader.classList.remove('hidden');
         if (btnContactLoopSkip) btnContactLoopSkip.classList.add('hidden');
         if (btnModalLoopSkip) btnModalLoopSkip.classList.add('hidden');
         if (btnCloseContactModal) btnCloseContactModal.classList.remove('hidden');
+    }
 
-        // User Refinement 2: Return cleanly to Home Dashboard (#screen-dashboard) and replace history so back does not reopen onboarding
-        requestMicrophonePermissionOnGesture();
-        showDashboardScreen({ replaceHistory: true });
+    function enterContactLoopMode() {
+        try {
+            closeModal(modalContactSuccess, { skipHistory: true });
+
+            // Reset Step 5 inputs
+            if (contactName) contactName.value = '';
+            if (contactPhone) contactPhone.value = '';
+            if (contactTelegram) contactTelegram.value = '';
+            if (contactRelationship) contactRelationship.value = 'Friend';
+            if (btnAddEmergencyContact) btnAddEmergencyContact.disabled = true;
+
+            // Reset Modal Contact inputs
+            if (modalContactId) modalContactId.value = '';
+            if (modalContactName) modalContactName.value = '';
+            if (modalContactPhone) modalContactPhone.value = '';
+            if (modalContactTelegram) modalContactTelegram.value = '';
+            if (modalContactRelationship) modalContactRelationship.value = 'Friend';
+
+            hideAllValidationErrors();
+
+            // Check if user is currently onboarding or in main dashboard
+            if (!isOnboardingComplete()) {
+                // In onboarding flow: show Step 5 in loop mode with Skip button visible at top
+                if (btnStep5Back) btnStep5Back.classList.add('hidden');
+                const step5ProgressHeader = document.getElementById('step5-progress-header');
+                if (step5ProgressHeader) step5ProgressHeader.classList.add('hidden');
+                if (btnContactLoopSkip) btnContactLoopSkip.classList.remove('hidden');
+                showWizardStep(5, { skipHistory: true });
+                if (wizardStep5) wizardStep5.scrollTop = 0;
+                if (onboardingWizard) onboardingWizard.scrollTop = 0;
+                window.scrollTo(0, 0);
+            } else {
+                // In post-onboarding flow: show modalContactForm in loop mode
+                if (modalContactFormTitle) {
+                    modalContactFormTitle.innerHTML = 'Add Emergency Contact<br><span class="title-hindi">आपातकालीन संपर्क जोड़ें</span>';
+                }
+                if (btnModalContactSubmitText) {
+                    btnModalContactSubmitText.innerHTML = '+ Add Emergency Contact<br><span class="btn-subtext-hindi">+ आपातकालीन संपर्क जोड़ें</span>';
+                }
+                if (btnModalLoopSkip) btnModalLoopSkip.classList.remove('hidden');
+                if (btnCloseContactModal) btnCloseContactModal.classList.add('hidden');
+                openModal(modalContactForm, { replaceHistory: true });
+            }
+        } catch (err) {
+            console.error('[Onboarding] enterContactLoopMode error:', err);
+        }
+    }
+
+    function handleLoopSkipToActivation() {
+        try {
+            // Discard any partially typed unsubmitted loop inputs
+            if (contactName) contactName.value = '';
+            if (contactPhone) contactPhone.value = '';
+            if (contactTelegram) contactTelegram.value = '';
+            if (modalContactName) modalContactName.value = '';
+            if (modalContactPhone) modalContactPhone.value = '';
+            if (modalContactTelegram) modalContactTelegram.value = '';
+            hideAllValidationErrors();
+
+            // Save profile and mark onboarded BEFORE showing #modal-telegram-activation
+            persistOnboardingProfileIfNeeded();
+
+            closeModal(modalContactSuccess, { skipHistory: true });
+            closeModal(modalContactForm, { skipHistory: true });
+            closeModal(modalTelegramGuide, { skipHistory: true });
+
+            resetLoopHeaderUI();
+            requestMicrophonePermissionOnGesture();
+            openModal(modalTelegramActivation, { skipHistory: true });
+        } catch (err) {
+            console.error('[Onboarding] handleLoopSkipToActivation error:', err);
+        }
     }
 
     function handleLoopFinish() {
-        saveUserProfile(tempProfile);
-        localStorage.setItem(ONBOARDED_KEY, 'true');
-        closeModal(modalContactSuccess);
+        try {
+            // Save profile and mark onboarded BEFORE showing #modal-telegram-activation
+            persistOnboardingProfileIfNeeded();
+            closeModal(modalContactSuccess, { skipHistory: true });
+            resetLoopHeaderUI();
 
-        // Request microphone permission during onboarding user gesture so voice trigger can auto-arm later
-        requestMicrophonePermissionOnGesture();
+            // Request microphone permission during onboarding user gesture so voice trigger can auto-arm later
+            requestMicrophonePermissionOnGesture();
 
-        // Requirement R5: Transition to #modal-telegram-activation
-        openModal(modalTelegramActivation);
+            // Open Telegram bot link popup with plain show (skipHistory: true)
+            openModal(modalTelegramActivation, { skipHistory: true });
+        } catch (err) {
+            console.error('[Onboarding] handleLoopFinish error:', err);
+        }
     }
 
     if (btnLoopAddMore) {
-        btnLoopAddMore.addEventListener('click', enterContactLoopMode);
+        btnLoopAddMore.addEventListener('click', withButtonLock(btnLoopAddMore, enterContactLoopMode, 'Opening...'));
     }
 
     if (btnLoopFinish) {
-        btnLoopFinish.addEventListener('click', handleLoopFinish);
+        btnLoopFinish.addEventListener('click', withButtonLock(btnLoopFinish, handleLoopFinish, 'Continuing...'));
     }
 
     if (btnLoopCancel) {
-        btnLoopCancel.addEventListener('click', handleLoopFinish);
+        btnLoopCancel.addEventListener('click', withButtonLock(btnLoopCancel, handleLoopFinish));
     }
 
     if (btnLoopSkip) {
-        btnLoopSkip.addEventListener('click', handleLoopFinish);
+        btnLoopSkip.addEventListener('click', withButtonLock(btnLoopSkip, handleLoopFinish));
     }
 
     if (btnContactLoopSkip) {
-        btnContactLoopSkip.addEventListener('click', handleLoopSkipToDashboard);
+        btnContactLoopSkip.addEventListener('click', withButtonLock(btnContactLoopSkip, handleLoopSkipToActivation, 'Skipping...'));
     }
 
     if (btnModalLoopSkip) {
-        btnModalLoopSkip.addEventListener('click', handleLoopSkipToDashboard);
+        btnModalLoopSkip.addEventListener('click', withButtonLock(btnModalLoopSkip, handleLoopSkipToActivation, 'Skipping...'));
     }
 
     // Telegram Activation Modal Handlers (R5)
-    if (btnCloseTelegramActivation) {
-        btnCloseTelegramActivation.addEventListener('click', () => {
+    function finishTelegramActivationToDashboard() {
+        try {
             closeModal(modalTelegramActivation, { skipHistory: true });
             showDashboardScreen({ replaceHistory: true });
-        });
+            // Arm voice trigger for the first time when onboarding finishes and dashboard shows
+            armVoiceListenerForDashboard();
+        } catch (err) {
+            console.error('[Onboarding] finishTelegramActivationToDashboard error:', err);
+        }
+    }
+
+    if (btnCloseTelegramActivation) {
+        btnCloseTelegramActivation.addEventListener('click', withButtonLock(btnCloseTelegramActivation, finishTelegramActivationToDashboard));
     }
 
     if (btnTgActivationSkip) {
-        btnTgActivationSkip.addEventListener('click', () => {
-            closeModal(modalTelegramActivation, { skipHistory: true });
-            showDashboardScreen({ replaceHistory: true });
-        });
+        btnTgActivationSkip.addEventListener('click', withButtonLock(btnTgActivationSkip, finishTelegramActivationToDashboard, 'Opening Dashboard...'));
     }
 
     if (btnTgActivateBot) {
@@ -2156,7 +2350,18 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
 
+            if (btnModalContactSubmit && btnModalContactSubmit.dataset.locked === 'true') return;
+            if (btnModalContactSubmit) {
+                btnModalContactSubmit.dataset.locked = 'true';
+                btnModalContactSubmit.disabled = true;
+            }
+
             try {
+                if (!id && await isDuplicateContact(phone, telegram_chat_id)) {
+                    showToast('This contact already exists. / यह संपर्क पहले से मौजूद है।');
+                    return;
+                }
+
                 const method = id ? 'PUT' : 'POST';
                 const url = id ? `/api/contacts/${id}` : '/api/contacts';
 
@@ -2167,11 +2372,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 });
 
                 if (res.ok) {
-                    closeModal(modalContactForm);
+                    closeModal(modalContactForm, { skipHistory: true });
                     await loadContacts();
                     // Requirement R3: Trigger success modal when contact is added
                     if (!id) {
-                        openModal(modalContactSuccess);
+                        openModal(modalContactSuccess, { replaceHistory: true });
+                    } else if (window.history && window.history.state && window.history.state.modal === modalContactForm.id && appHistoryDepth > 0) {
+                        window.history.back();
                     }
                 } else {
                     const err = await res.json();
@@ -2180,6 +2387,11 @@ document.addEventListener('DOMContentLoaded', () => {
             } catch (err) {
                 console.error('Failed to save contact:', err);
                 alert('Network error while saving contact.');
+            } finally {
+                if (btnModalContactSubmit) {
+                    btnModalContactSubmit.dataset.locked = 'false';
+                    btnModalContactSubmit.disabled = false;
+                }
             }
         });
     }
@@ -2576,6 +2788,91 @@ document.addEventListener('DOMContentLoaded', () => {
             [modalTelegramGuide, modalContactSuccess, contactsModal, userProfileModal, infoModal].forEach(closeModal);
         }
     });
+
+    // =========================================================================
+    // VOICE SOS 5-SECOND CANCELLABLE COUNTDOWN OVERLAY
+    // =========================================================================
+    const sosCountdownOverlay = document.getElementById('sos-countdown-overlay');
+    const sosCountdownSeconds = document.getElementById('sos-countdown-seconds');
+    const sosCountdownInline = document.getElementById('sos-countdown-inline');
+    const btnCancelSosCountdown = document.getElementById('btn-cancel-sos-countdown');
+    let voiceSosCountdownTimer = null;
+
+    function updateSosCountdownDisplay(secs) {
+        if (sosCountdownSeconds) sosCountdownSeconds.textContent = String(secs);
+        if (sosCountdownInline) sosCountdownInline.textContent = String(secs);
+    }
+
+    function cancelVoiceSosCountdown({ showCancelToast = true } = {}) {
+        if (voiceSosCountdownTimer) {
+            clearInterval(voiceSosCountdownTimer);
+            voiceSosCountdownTimer = null;
+        }
+        isVoiceSosCountdownActive = false;
+        if (sosCountdownOverlay) {
+            sosCountdownOverlay.classList.add('hidden');
+        }
+        if (showCancelToast) {
+            showToast('SOS cancelled / एसओएस रद्द किया गया');
+        }
+        if (isOnboardingComplete() && voiceDesiredOn) {
+            restartVoiceListenerIfNeeded();
+        }
+    }
+
+    function startVoiceSosCountdown() {
+        if (!isOnboardingComplete() || isVoiceSosCountdownActive) return;
+        isVoiceSosCountdownActive = true;
+
+        // Pause voice listener while countdown is active so it cannot re-trigger
+        voiceOn = false;
+        if (typeof VoiceTrigger !== 'undefined' && typeof VoiceTrigger.stop === 'function') {
+            VoiceTrigger.stop().catch((e) => console.warn('[VoiceTrigger] pause on countdown notice:', e));
+        }
+        updateVoiceTriggerUI(typeof VoiceTrigger !== 'undefined' && typeof VoiceTrigger.isReady === 'function' && VoiceTrigger.isReady() ? 'ready' : 'off');
+
+        let remaining = 5;
+        updateSosCountdownDisplay(remaining);
+        if (sosCountdownOverlay) {
+            sosCountdownOverlay.classList.remove('hidden');
+        } else {
+            // Fallback if overlay element is absent
+            isVoiceSosCountdownActive = false;
+            executeEmergencySos();
+            return;
+        }
+
+        if (voiceSosCountdownTimer) {
+            clearInterval(voiceSosCountdownTimer);
+        }
+        voiceSosCountdownTimer = setInterval(() => {
+            remaining -= 1;
+            if (remaining > 0) {
+                updateSosCountdownDisplay(remaining);
+                return;
+            }
+            clearInterval(voiceSosCountdownTimer);
+            voiceSosCountdownTimer = null;
+            isVoiceSosCountdownActive = false;
+            if (sosCountdownOverlay) {
+                sosCountdownOverlay.classList.add('hidden');
+            }
+            if (btnSOS) {
+                btnSOS.classList.add('triggered');
+                setTimeout(() => btnSOS.classList.remove('triggered'), 1000);
+            }
+            executeEmergencySos();
+            if (isOnboardingComplete() && voiceDesiredOn) {
+                restartVoiceListenerIfNeeded();
+            }
+        }, 1000);
+    }
+
+    if (btnCancelSosCountdown) {
+        btnCancelSosCountdown.addEventListener('click', () => {
+            cancelVoiceSosCountdown({ showCancelToast: true });
+        });
+    }
 
     // =========================================================================
     // SOS TRIGGER LOGIC & HERO BUTTON (#btn-sos)
@@ -3098,6 +3395,7 @@ document.addEventListener('DOMContentLoaded', () => {
         btnReset.addEventListener('click', () => {
             stopSiren();
             voiceOn = false;
+            voiceDesiredOn = false;
             pendingVoiceStart = false;
             if (typeof VoiceTrigger !== 'undefined' && typeof VoiceTrigger.stop === 'function') {
                 try {
@@ -3327,16 +3625,16 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             // 1. If an SOS countdown overlay or active SOS hold is open, cancel it and notify
-            const sosCountdownOverlay = document.getElementById('sos-countdown-overlay');
-            const isCountdownVisible = sosCountdownOverlay && !sosCountdownOverlay.classList.contains('hidden');
+            const isCountdownVisible = (sosCountdownOverlay && !sosCountdownOverlay.classList.contains('hidden')) || isVoiceSosCountdownActive;
             if (isCountdownVisible || typeof sosHoldCancelCallback === 'function') {
                 if (typeof sosHoldCancelCallback === 'function') {
                     sosHoldCancelCallback();
                 }
-                if (sosCountdownOverlay) {
-                    sosCountdownOverlay.classList.add('hidden');
+                if (isCountdownVisible) {
+                    cancelVoiceSosCountdown({ showCancelToast: true });
+                } else {
+                    showToast('SOS cancelled / एसओएस रद्द किया गया');
                 }
-                showToast('SOS cancelled / एसओएस रद्द किया गया');
                 if (window.history && currentViewId) {
                     window.history.pushState(
                         {
@@ -3354,6 +3652,10 @@ document.addEventListener('DOMContentLoaded', () => {
             // 2. If any modal/popup is open, dismiss the topmost overlay first before changing screens
             const openModalEl = getTopOpenModal();
             if (openModalEl) {
+                if (openModalEl === modalTelegramActivation) {
+                    finishTelegramActivationToDashboard();
+                    return;
+                }
                 closeModal(openModalEl, { skipHistory: true });
                 return;
             }

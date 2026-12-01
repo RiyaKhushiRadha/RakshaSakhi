@@ -8,13 +8,12 @@ const VoiceTrigger = (() => {
   const METADATA_URL = '/assets/model/metadata.json';
   const EXAMPLES_URL = '/assets/model/help-examples.bin';
   const KEYWORD = 'help';
-  const THRESHOLD = 0.68;      // balanced sensitivity for reliable "help" detection
+  const THRESHOLD = 0.8;       // tuned confidence threshold for reliable "help" detection
   const COOLDOWN_MS = 10000;   // ignore repeat triggers for this long
   const OVERLAP_FACTOR = 0.75; // ~4 checks/sec (~250 ms hop) for fast response
-  // Require N consecutive frames >= THRESHOLD before firing SOS.
-  // Tradeoff: 2 frames cuts single-frame false positives (coughs, claps, background spikes)
-  // at the cost of ~250 ms extra latency (one hop at overlapFactor 0.75). Set to 1 for zero extra delay.
+  // Require N consecutive frames >= THRESHOLD within CONSECUTIVE_WINDOW_MS before firing SOS.
   const CONSECUTIVE_FRAMES = 2;
+  const CONSECUTIVE_WINDOW_MS = 1500;
   const FALLBACK_TRAIN_EPOCHS = 8;
   const RETRY_DELAYS_MS = [1000, 3000, 10000];
 
@@ -26,6 +25,7 @@ const VoiceTrigger = (() => {
   let sessionId = 0;
   let lastFire = 0;
   let consecutiveHits = 0;
+  let firstHitAt = 0;
   let callbacksAfterStop = 0;
   let preparingPromise = null;
   let stopPromise = null;
@@ -187,7 +187,18 @@ const VoiceTrigger = (() => {
   }
 
   async function start({ onStatus = () => {}, onTrigger = () => {} } = {}) {
-    if (listenState === 'starting' || listenState === 'listening') return;
+    if (listenState === 'listening') {
+      const actuallyListening = recognizer && typeof recognizer.isListening === 'function' && recognizer.isListening();
+      const track = recognizer && recognizer.audioDataExtractor && recognizer.audioDataExtractor.stream &&
+        typeof recognizer.audioDataExtractor.stream.getAudioTracks === 'function'
+        ? recognizer.audioDataExtractor.stream.getAudioTracks()[0]
+        : null;
+      const trackEnded = track && track.readyState === 'ended';
+      if (actuallyListening && !trackEnded) return;
+      console.warn('[VoiceTrigger] Stale listener detected on start(); resetting audio hardware without reloading model.');
+      await stop();
+    }
+    if (listenState === 'starting') return;
     if (listenState === 'stopping' && stopPromise) {
       await stopPromise;
     }
@@ -227,6 +238,7 @@ const VoiceTrigger = (() => {
 
     listening = true;
     consecutiveHits = 0;
+    firstHitAt = 0;
     let loggedFirstFrame = false;
     const token = sessionId;
 
@@ -235,6 +247,11 @@ const VoiceTrigger = (() => {
         if (!active || !listening || listenState !== 'listening' || token !== sessionId) {
           callbacksAfterStop += 1;
           console.warn('[VoiceTrigger] callbacksAfterStop:', callbacksAfterStop);
+          return;
+        }
+        if (typeof document !== 'undefined' && document.hidden) {
+          consecutiveHits = 0;
+          firstHitAt = 0;
           return;
         }
         if (!loggedFirstFrame) {
@@ -246,32 +263,40 @@ const VoiceTrigger = (() => {
         }
 
         const score = result.scores[keywordIdx];
-        if (score > 0.35) {
-          console.log('[VoiceTrigger] score for "' + KEYWORD + '":', Number(score.toFixed(3)));
-        }
-
-        if (score >= THRESHOLD) {
-          consecutiveHits += 1;
-        } else {
-          consecutiveHits = 0;
+        if (score >= 0.5) {
+          console.log('[VoiceTrigger] detected label="' + KEYWORD + '" score=' + Number(score.toFixed(3)));
         }
 
         const now = Date.now();
-        if (consecutiveHits >= CONSECUTIVE_FRAMES && now - lastFire > COOLDOWN_MS) {
+        if (score >= THRESHOLD) {
+          if (consecutiveHits === 0 || now - firstHitAt > CONSECUTIVE_WINDOW_MS) {
+            consecutiveHits = 1;
+            firstHitAt = now;
+          } else {
+            consecutiveHits += 1;
+          }
+        } else {
+          consecutiveHits = 0;
+          firstHitAt = 0;
+        }
+
+        if (consecutiveHits >= CONSECUTIVE_FRAMES && now - firstHitAt <= CONSECUTIVE_WINDOW_MS && now - lastFire > COOLDOWN_MS) {
           if (!active || !listening || listenState !== 'listening' || token !== sessionId) return;
           lastFire = now;
           consecutiveHits = 0;
+          firstHitAt = 0;
           const evt = { score: Number(score.toFixed(3)), time: new Date(now).toISOString() };
           events.push(evt);
-          console.log('[VoiceTrigger] "' + KEYWORD + '" detected', evt);
+          console.log('[VoiceTrigger] "' + KEYWORD + '" triggered', evt);
           onTrigger(evt);
         }
       }, {
-        probabilityThreshold: 0.35,
+        probabilityThreshold: 0.5,
         overlapFactor: OVERLAP_FACTOR,
         invokeCallbackOnNoiseAndUnknown: true
       });
     } catch (err) {
+      console.error('[VoiceTrigger] recognizer.listen failed:', err);
       listening = false;
       active = false;
       listenState = 'idle';

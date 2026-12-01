@@ -3581,3 +3581,23 @@ html, body {
     opacity: 1;
     transform: translate(-50%, 0);
 }
+
+.sos-countdown-card {
+    border-color: rgba(255, 65, 77, 0.45);
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.7), 0 0 32px rgba(255, 65, 77, 0.35);
+}
+
+.sos-countdown-number {
+    width: 84px;
+    height: 84px;
+    margin: 0 auto 14px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #ff414d 0%, #ff6b4a 100%);
+    color: #ffffff;
+    font-size: 38px;
+    font-weight: 800;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 0 28px rgba(255, 65, 77, 0.55);
+}

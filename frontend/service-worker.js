@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rakshasakhi-v3';
+const CACHE_NAME = 'rakshasakhi-v6';
 
 const CORE_ASSETS = [
   '/',
