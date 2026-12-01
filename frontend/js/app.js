@@ -5,12 +5,15 @@ document.addEventListener('DOMContentLoaded', () => {
     const PROFILE_KEY = 'rakshasakhi_user_profile';
     const ONBOARDED_KEY = 'rakshasakhi_onboarded';
     const AVATAR_KEY = 'rakshasakhi_user_avatar';
+    const SAKHI_LANG_KEY = 'rakshasakhi_sakhi_lang';
+    const SAKHI_CHAT_HISTORY_KEY = 'rakshasakhi_sakhi_chat_history';
+    const LEGACY_USER_PHONE_KEYS = ['rakshasakhi_user_phone', 'user_phone', 'phone'];
 
     const DEFAULT_PROFILE = {
-        name: 'Priya Sharma',
-        dob: '1998-08-14',
-        blood_group: 'O+',
-        area: 'Rajouri Garden, New Delhi'
+        name: '',
+        dob: '',
+        blood_group: '',
+        area: ''
     };
 
     const DEVANAGARI_NAME_MAP = {
@@ -156,10 +159,10 @@ document.addEventListener('DOMContentLoaded', () => {
         const rawName = (profile && profile.name) ? profile.name.trim() : '';
         if (!rawName) {
             return {
-                en: 'Priya Sharma',
-                hi: 'प्रिया शर्मा',
-                display: 'Priya Sharma (प्रिया शर्मा)',
-                fieldVal: 'Priya Sharma / प्रिया शर्मा'
+                en: '',
+                hi: '',
+                display: 'नमस्ते / Hello',
+                fieldVal: 'Not set / सेट नहीं है'
             };
         }
         let enName = rawName;
@@ -214,9 +217,9 @@ document.addEventListener('DOMContentLoaded', () => {
         const rawArea = (profile && profile.area) ? profile.area.trim() : '';
         if (!rawArea) {
             return {
-                en: 'Rajouri Garden, New Delhi',
-                hi: 'राजौरी गार्डन, नई दिल्ली',
-                fieldVal: 'Rajouri Garden, New Delhi / राजौरी गार्डन, नई दिल्ली'
+                en: '',
+                hi: '',
+                fieldVal: 'Not set / सेट नहीं है'
             };
         }
         let enArea = rawArea;
@@ -237,11 +240,57 @@ document.addEventListener('DOMContentLoaded', () => {
         return { en: enArea, hi: hiArea, fieldVal };
     }
 
+    function isSeedProfile(profile) {
+        if (!profile || typeof profile !== 'object') return false;
+        const nameNorm = typeof profile.name === 'string' ? profile.name.trim().toLowerCase() : '';
+        const dobNorm = typeof profile.dob === 'string' ? profile.dob.replace(/\s+/g, '') : '';
+        return (
+            nameNorm === 'priya sharma' ||
+            dobNorm === '1998-08-14' ||
+            dobNorm === '14/08/1998'
+        );
+    }
+
+    function clearStaleSeedProfileIfPresent() {
+        try {
+            LEGACY_USER_PHONE_KEYS.forEach((k) => {
+                localStorage.removeItem(k);
+            });
+            const raw = localStorage.getItem(PROFILE_KEY);
+            if (!raw) return;
+            const parsed = JSON.parse(raw);
+            if (isSeedProfile(parsed)) {
+                localStorage.removeItem(PROFILE_KEY);
+                localStorage.removeItem(ONBOARDED_KEY);
+            } else if (parsed && typeof parsed === 'object' && 'phone' in parsed) {
+                delete parsed.phone;
+                localStorage.setItem(PROFILE_KEY, JSON.stringify(parsed));
+            }
+        } catch (e) {
+            console.warn('Error checking stale seed profile:', e);
+        }
+    }
+
+    function hasSavedRealProfile() {
+        try {
+            const raw = localStorage.getItem(PROFILE_KEY);
+            if (!raw) return false;
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object' || isSeedProfile(parsed)) return false;
+            return typeof parsed.name === 'string' && parsed.name.trim().length > 0;
+        } catch (e) {
+            return false;
+        }
+    }
+
     function getUserProfile() {
         try {
             const raw = localStorage.getItem(PROFILE_KEY);
             if (raw) {
                 const parsed = JSON.parse(raw);
+                if (isSeedProfile(parsed)) {
+                    return { ...DEFAULT_PROFILE };
+                }
                 if (parsed && typeof parsed === 'object' && 'phone' in parsed) {
                     delete parsed.phone;
                 }
@@ -267,7 +316,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function getUserName() {
         const profile = getUserProfile();
-        return (profile && profile.name && profile.name.trim()) ? profile.name.trim() : 'Priya Sharma';
+        return (profile && profile.name && profile.name.trim()) ? profile.name.trim() : '';
     }
 
     // Temporary profile during onboarding - starts completely blank
@@ -405,9 +454,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const valProfileDob = document.getElementById('val-profile-dob');
     const valProfileBlood = document.getElementById('val-profile-blood');
     const valProfileArea = document.getElementById('val-profile-area');
-    const btnChangeAvatar = document.getElementById('btn-change-avatar');
-    const avatarFileInput = document.getElementById('avatar-file-input');
-    const profileAvatarTrigger = document.getElementById('profile-avatar-trigger');
 
     // Milestone 3: Contact Form Modal Elements
     const modalContactForm = document.getElementById('modal-contact-form');
@@ -971,7 +1017,13 @@ document.addEventListener('DOMContentLoaded', () => {
             screenChat.style.display = 'flex';
         }
         syncHistory('screen-chat', navOpts);
-        if (!selectedSakhiLang) {
+        restoreSakhiChatHistory();
+        const langToApply = (selectedSakhiLang && SAKHI_LANGUAGES[selectedSakhiLang])
+            ? selectedSakhiLang
+            : getSavedSakhiLang();
+        if (langToApply) {
+            selectSakhiLanguage(langToApply, { fromRestore: true });
+        } else {
             switchSakhiLanguagePrompt();
         }
     }
@@ -2221,18 +2273,22 @@ document.addEventListener('DOMContentLoaded', () => {
                     valProfileDob.innerText = profile.dob;
                 }
             } else {
-                valProfileDob.innerText = '14 / 08 / 1998';
+                valProfileDob.innerText = 'Not set / सेट नहीं है';
             }
         }
 
         if (valProfileBlood) {
-            const bg = profile.blood_group || 'O+';
-            let bgDisplay = bg;
-            if (bg === 'O+' || bg.includes('O+')) bgDisplay = 'O+ (ओ पॉजिटिव)';
-            else if (bg === 'A+' || bg.includes('A+')) bgDisplay = 'A+ (ए पॉजिटिव)';
-            else if (bg === 'B+' || bg.includes('B+')) bgDisplay = 'B+ (बी पॉजिटिव)';
-            else if (bg === 'AB+' || bg.includes('AB+')) bgDisplay = 'AB+ (एबी पॉजिटिव)';
-            valProfileBlood.innerText = bgDisplay;
+            const bg = (profile.blood_group || '').trim();
+            if (!bg) {
+                valProfileBlood.innerText = 'Not set / सेट नहीं है';
+            } else {
+                let bgDisplay = bg;
+                if (bg === 'O+' || bg.includes('O+')) bgDisplay = 'O+ (ओ पॉजिटिव)';
+                else if (bg === 'A+' || bg.includes('A+')) bgDisplay = 'A+ (ए पॉजिटिव)';
+                else if (bg === 'B+' || bg.includes('B+')) bgDisplay = 'B+ (बी पॉजिटिव)';
+                else if (bg === 'AB+' || bg.includes('AB+')) bgDisplay = 'AB+ (एबी पॉजिटिव)';
+                valProfileBlood.innerText = bgDisplay;
+            }
         }
 
         const bilingualArea = getBilingualProfileArea(profile);
@@ -2244,7 +2300,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function renderProfileAvatar() {
-        const wrap = profileAvatarTrigger || document.querySelector('#screen-profile .profile-photo-img-wrap');
+        const wrap = document.querySelector('#screen-profile .profile-photo-img-wrap');
         if (!wrap) return;
         let savedAvatar = null;
         try {
@@ -2263,63 +2319,6 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
             wrap.innerHTML = '<span class="avatar-woman-silhouette" aria-label="Profile Avatar">👩🏻</span>';
         }
-    }
-
-    function compressAndSaveAvatar(file) {
-        if (!file || !file.type || !file.type.startsWith('image/')) {
-            showToast('Please select a valid image file. / कृपया एक मान्य फ़ोटो चुनें।');
-            return;
-        }
-
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-            const img = new Image();
-            img.onload = () => {
-                try {
-                    const MAX_SIZE = 256;
-                    let targetW = img.width;
-                    let targetH = img.height;
-                    if (targetW > targetH && targetW > MAX_SIZE) {
-                        targetH = Math.round((targetH * MAX_SIZE) / targetW);
-                        targetW = MAX_SIZE;
-                    } else if (targetH >= targetW && targetH > MAX_SIZE) {
-                        targetW = Math.round((targetW * MAX_SIZE) / targetH);
-                        targetH = MAX_SIZE;
-                    }
-
-                    const canvas = document.createElement('canvas');
-                    canvas.width = Math.max(1, targetW);
-                    canvas.height = Math.max(1, targetH);
-                    const ctx = canvas.getContext('2d');
-                    if (!ctx) {
-                        showToast('Could not process image. / फ़ोटो प्रोसेस नहीं हो सकी।');
-                        return;
-                    }
-                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-                    const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-
-                    try {
-                        localStorage.setItem(AVATAR_KEY, dataUrl);
-                        renderProfileAvatar();
-                        showToast('📷 Profile photo updated / प्रोफ़ाइल फ़ोटो अपडेट की गई');
-                    } catch (storageErr) {
-                        console.warn('Avatar localStorage quota error:', storageErr);
-                        showToast('Storage full: could not save photo locally. / स्टोरेज भरा हुआ है।');
-                    }
-                } catch (err) {
-                    console.warn('Avatar canvas compression error:', err);
-                    showToast('Could not process selected photo. / फ़ोटो प्रोसेस नहीं हो सकी।');
-                }
-            };
-            img.onerror = () => {
-                showToast('Could not load selected photo. / फ़ोटो लोड नहीं हो सकी।');
-            };
-            img.src = ev.target.result;
-        };
-        reader.onerror = () => {
-            showToast('Could not read selected file. / फ़ाइल पढ़ी नहीं जा सकी।');
-        };
-        reader.readAsDataURL(file);
     }
 
     function openSingleFieldEdit(fieldKey) {
@@ -2362,11 +2361,12 @@ document.addEventListener('DOMContentLoaded', () => {
             `;
         } else if (fieldKey === 'dob') {
             const todayStr = new Date().toISOString().split('T')[0];
-            inputHtml = `<input type="date" id="edit-field-input" class="styled-input date-input" max="${todayStr}" value="${profile.dob || '1998-08-14'}" required>`;
+            inputHtml = `<input type="date" id="edit-field-input" class="styled-input date-input" max="${todayStr}" value="${profile.dob || ''}" required>`;
         } else if (fieldKey === 'blood_group') {
-            const currentBg = profile.blood_group || 'O+';
+            const currentBg = profile.blood_group || '';
             inputHtml = `
             <select id="edit-field-input" class="styled-select" required>
+                <option value="" ${currentBg === '' ? 'selected' : ''}>Select Blood Group</option>
                 <option value="A+" ${currentBg === 'A+' ? 'selected' : ''}>A+</option>
                 <option value="A-" ${currentBg === 'A-' ? 'selected' : ''}>A-</option>
                 <option value="B+" ${currentBg === 'B+' ? 'selected' : ''}>B+</option>
@@ -2467,37 +2467,6 @@ document.addEventListener('DOMContentLoaded', () => {
             renderProfileCards();
             populateProfileModal();
             closeModal(modalFieldEdit);
-        });
-    }
-
-    function triggerAvatarPicker(e) {
-        if (e) e.stopPropagation();
-        if (avatarFileInput) {
-            avatarFileInput.click();
-        }
-    }
-
-    if (btnChangeAvatar) {
-        btnChangeAvatar.addEventListener('click', triggerAvatarPicker);
-    }
-
-    if (profileAvatarTrigger) {
-        profileAvatarTrigger.addEventListener('click', triggerAvatarPicker);
-        profileAvatarTrigger.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                triggerAvatarPicker(e);
-            }
-        });
-    }
-
-    if (avatarFileInput) {
-        avatarFileInput.addEventListener('change', () => {
-            const file = avatarFileInput.files && avatarFileInput.files[0];
-            if (file) {
-                compressAndSaveAvatar(file);
-            }
-            avatarFileInput.value = '';
         });
     }
 
@@ -2637,7 +2606,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
-        const userName = getUserName();
+        const userName = getUserName() || 'RakshaSakhi User';
 
         // 2. Transmit /api/trigger payload with user_name
         const triggerPayload = {
@@ -2938,7 +2907,81 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     };
 
-    let selectedSakhiLang = null;
+    const MAX_SAKHI_HISTORY = 80;
+    let sakhiHistoryRestored = false;
+
+    function getSavedSakhiLang() {
+        try {
+            const saved = localStorage.getItem(SAKHI_LANG_KEY);
+            return (saved && SAKHI_LANGUAGES[saved]) ? saved : null;
+        } catch (e) {
+            console.warn('Unable to read saved Sakhi language:', e);
+            return null;
+        }
+    }
+
+    function saveSakhiLang(langKey) {
+        try {
+            if (langKey && SAKHI_LANGUAGES[langKey]) {
+                localStorage.setItem(SAKHI_LANG_KEY, langKey);
+            }
+        } catch (e) {
+            console.warn('Unable to save Sakhi language:', e);
+        }
+    }
+
+    function loadSakhiChatHistory() {
+        try {
+            const raw = localStorage.getItem(SAKHI_CHAT_HISTORY_KEY);
+            if (!raw) return [];
+            const parsed = JSON.parse(raw);
+            if (!Array.isArray(parsed)) return [];
+            return parsed.filter(
+                (item) =>
+                    item &&
+                    typeof item === 'object' &&
+                    (item.sender === 'user' || item.sender === 'bot') &&
+                    typeof item.text === 'string' &&
+                    item.text.length > 0
+            );
+        } catch (e) {
+            console.warn('Unable to load Sakhi chat history:', e);
+            return [];
+        }
+    }
+
+    function saveSakhiChatHistory(messages) {
+        const list = Array.isArray(messages) ? messages.slice(-MAX_SAKHI_HISTORY) : [];
+        try {
+            localStorage.setItem(SAKHI_CHAT_HISTORY_KEY, JSON.stringify(list));
+        } catch (e) {
+            console.warn('Sakhi chat history quota/storage notice, trimming:', e);
+            try {
+                localStorage.setItem(SAKHI_CHAT_HISTORY_KEY, JSON.stringify(list.slice(-30)));
+            } catch (e2) {
+                try {
+                    localStorage.setItem(SAKHI_CHAT_HISTORY_KEY, JSON.stringify(list.slice(-10)));
+                } catch (_) {
+                    // Storage unavailable or full; fail silently without crashing UI
+                }
+            }
+        }
+    }
+
+    function restoreSakhiChatHistory() {
+        if (!chatMessages || sakhiHistoryRestored) return;
+        const history = loadSakhiChatHistory();
+        if (history.length > 0) {
+            chatMessages.innerHTML = '';
+            history.forEach((entry) => {
+                appendMessage(entry.text, entry.sender, null, { persist: false });
+            });
+            chatMessages.scrollTop = chatMessages.scrollHeight;
+        }
+        sakhiHistoryRestored = true;
+    }
+
+    let selectedSakhiLang = getSavedSakhiLang();
 
     function renderSakhiPromptChips(chips) {
         if (!sakhiPromptChips) return;
@@ -2959,11 +3002,12 @@ document.addEventListener('DOMContentLoaded', () => {
         sakhiPromptChips.classList.remove('hidden');
     }
 
-    function selectSakhiLanguage(langKey) {
+    function selectSakhiLanguage(langKey, { fromRestore = false } = {}) {
         const langConfig = SAKHI_LANGUAGES[langKey];
         if (!langConfig) return;
         const previousLang = selectedSakhiLang;
         selectedSakhiLang = langKey;
+        saveSakhiLang(langKey);
 
         if (currentLangIndicator) {
             currentLangIndicator.textContent = langConfig.label;
@@ -2975,13 +3019,16 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         if (chatMessages) {
             chatMessages.classList.remove('hidden');
+            chatMessages.scrollTop = chatMessages.scrollHeight;
         }
 
         // Enable input and set placeholder
         if (chatInput) {
             chatInput.disabled = false;
             chatInput.placeholder = langConfig.placeholder;
-            chatInput.focus();
+            if (!fromRestore) {
+                chatInput.focus();
+            }
         }
         if (btnSendChat) {
             btnSendChat.disabled = false;
@@ -2990,8 +3037,8 @@ document.addEventListener('DOMContentLoaded', () => {
         // Render prompt chips
         renderSakhiPromptChips(langConfig.chips);
 
-        // Render initial greeting if messages container is empty, or announce language switch
-        if (chatMessages && (chatMessages.children.length === 0 || (previousLang && previousLang !== langKey))) {
+        // Render initial greeting only if messages container is empty, or user explicitly switched language
+        if (chatMessages && (chatMessages.children.length === 0 || (!fromRestore && previousLang && previousLang !== langKey))) {
             appendMessage(langConfig.greeting, 'bot');
         }
     }
@@ -3064,10 +3111,15 @@ document.addEventListener('DOMContentLoaded', () => {
             currentMode = 'daily';
             chatInitialized = false;
             currentLocation = null;
+            selectedSakhiLang = null;
+            sakhiHistoryRestored = false;
+            if (chatMessages) chatMessages.innerHTML = '';
             try {
                 localStorage.removeItem(AVATAR_KEY);
+                localStorage.removeItem(SAKHI_LANG_KEY);
+                localStorage.removeItem(SAKHI_CHAT_HISTORY_KEY);
             } catch (e) {
-                console.warn('Avatar clear notice on reset:', e);
+                console.warn('Reset storage cleanup notice:', e);
             }
             renderProfileAvatar();
             if (statusTime) statusTime.innerText = '--:--';
@@ -3080,7 +3132,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    function appendMessage(text, sender, id = null) {
+    function appendMessage(text, sender, id = null, { persist = true } = {}) {
         if (!chatMessages) return;
         const msg = document.createElement('div');
         msg.className = `message ${sender}`;
@@ -3088,6 +3140,13 @@ document.addEventListener('DOMContentLoaded', () => {
         if (id) msg.id = id;
         chatMessages.appendChild(msg);
         chatMessages.scrollTop = chatMessages.scrollHeight;
+
+        // Persist daily Sakhi messages only (skip temporary typing indicators with an id)
+        if (persist && !id && typeof text === 'string' && text.trim().length > 0) {
+            const history = loadSakhiChatHistory();
+            history.push({ sender, text, ts: Date.now() });
+            saveSakhiChatHistory(history);
+        }
         return msg;
     }
 
@@ -3332,7 +3391,11 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
-    const isOnboarded = localStorage.getItem(ONBOARDED_KEY);
+    clearStaleSeedProfileIfPresent();
+    const isOnboarded = localStorage.getItem(ONBOARDED_KEY) === 'true' && hasSavedRealProfile();
+    if (!isOnboarded) {
+        try { localStorage.removeItem(ONBOARDED_KEY); } catch (_) { }
+    }
     if (btnWelcomeStart) {
         btnWelcomeStart.addEventListener('click', () => {
             showWizardStep(1);

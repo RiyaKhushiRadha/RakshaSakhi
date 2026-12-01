@@ -3547,10 +3547,6 @@ html, body {
     justify-content: flex-end !important;
 }
 
-.profile-photo-img-wrap {
-    cursor: pointer;
-}
-
 .profile-avatar-img {
     width: 100%;
     height: 100%;
