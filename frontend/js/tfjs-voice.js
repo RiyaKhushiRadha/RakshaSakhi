@@ -8,11 +8,11 @@ const VoiceTrigger = (() => {
   const METADATA_URL = '/assets/model/metadata.json';
   const EXAMPLES_URL = '/assets/model/help-examples.bin';
   const KEYWORD = 'help';
-  const THRESHOLD = 0.8;       // tuned confidence threshold for reliable "help" detection
+  const THRESHOLD = 0.7;       // tuned confidence threshold for reliable "help" detection
   const COOLDOWN_MS = 10000;   // ignore repeat triggers for this long
   const OVERLAP_FACTOR = 0.75; // ~4 checks/sec (~250 ms hop) for fast response
   // Require N consecutive frames >= THRESHOLD within CONSECUTIVE_WINDOW_MS before firing SOS.
-  const CONSECUTIVE_FRAMES = 2;
+  const CONSECUTIVE_FRAMES = 1;
   const CONSECUTIVE_WINDOW_MS = 1500;
   const FALLBACK_TRAIN_EPOCHS = 8;
   const RETRY_DELAYS_MS = [1000, 3000, 10000];
