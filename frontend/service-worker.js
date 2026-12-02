@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rakshasakhi-v6';
+const CACHE_NAME = 'rakshasakhi-v7';
 
 const CORE_ASSETS = [
   '/',
@@ -19,8 +19,7 @@ const CORE_ASSETS = [
 const MODEL_ASSETS = [
   '/assets/model/model.json',
   '/assets/model/model.weights.bin',
-  '/assets/model/metadata.json',
-  '/assets/model/help-examples.bin'
+  '/assets/model/metadata.json'
 ];
 
 self.addEventListener('install', (event) => {
