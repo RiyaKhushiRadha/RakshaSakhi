@@ -42,7 +42,7 @@ All sample collection, detection review, and retraining happens **only** in `fro
 
 ### 2. Review Detections & Read the Scoreboard
 1. Train `v1`, then click **Start Test Listen**.
-2. Whenever `"help"` reaches threshold (`0.68`), the review card asks *"Did you say 'help'?"*:
+2. Whenever `"help"` reaches threshold (`0.7`), the review card asks *"Did you say 'help'?"*:
    - **✅ Correct**: stores the captured spectrogram as a confirmed `help` example (`+1` point, `TP +1`).
    - **❌ Wrong**: stores the false-trigger spectrogram as an `unknown` example (`-1` point, `FP +1`).
    - **➕ Missed "help"**: pauses listening, prompts you to say `"help"` for 1 second, and adds a fresh `help` sample (`-1` point, `FN +1`).
